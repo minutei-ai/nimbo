@@ -906,6 +906,7 @@ impl Dom {
                 self.limits.max_layout_nodes,
             );
             let values = crate::computed_style::resolve(
+                &self.document,
                 node,
                 &crate::layout::Sources {
                     images: &self.images,

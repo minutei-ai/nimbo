@@ -210,10 +210,6 @@ test.each([
     "(()=>{document.body.style.color='color(display-p3 1 0 0)';return getComputedStyle(document.body).color})()",
     "computed color space",
   ],
-  [
-    "(()=>{const sheet=document.createElement('style');sheet.textContent='@container (width > 1px){body{outline-width:2px}}';document.head.append(sheet);return getComputedStyle(document.body).outlineWidth})()",
-    "computed style container queries",
-  ],
 ])(
   "real HTTP → workerd → Wasm: unsupported computed values %s fail explicitly",
   async (expression, reason) => {

@@ -56,6 +56,7 @@ pub(crate) struct Container {
     axes: u8,
     width: f32,
     height: f32,
+    measured: bool,
     fonts: crate::fonts::Context,
 }
 pub(crate) type Snapshot = HashMap<NodeId, Container>;
@@ -208,6 +209,7 @@ impl Condition {
                     Some(matches!(operator, Operator::And))
                 }
             }
+            Self::Test(..) if !container.measured => None,
             Self::Test(feature, operator, expected) => {
                 let expected = expected.resolve(container, work)?;
                 let width = f64::from(container.width);
@@ -291,6 +293,21 @@ impl Container {
         style: &mut Style,
         fonts: crate::fonts::Context,
     ) -> Result<Option<Self>> {
+        let container = Self::declared(declarations, fonts)?;
+        if container
+            .as_ref()
+            .is_some_and(|container| container.axes > 0)
+        {
+            style.contain = taffy::Contain::LAYOUT;
+        }
+        Ok(container)
+    }
+    /// Reads a query container from computed declarations. Its size stays
+    /// unknown until [`Self::measure`] reads the element's principal box.
+    pub(crate) fn declared(
+        declarations: &Declarations,
+        fonts: crate::fonts::Context,
+    ) -> Result<Option<Self>> {
         let (kind, _) = declarations.value("container-type");
         let axes = match kind.as_str() {
             "" | "normal" | "initial" | "unset" => 0,
@@ -317,14 +334,12 @@ impl Container {
         if axes == 0 && names.is_empty() {
             return Ok(None);
         }
-        if axes > 0 {
-            style.contain = taffy::Contain::LAYOUT;
-        }
         Ok(Some(Self {
             names,
             axes,
             width: 0.0,
             height: 0.0,
+            measured: false,
             fonts,
         }))
     }
@@ -341,5 +356,6 @@ impl Container {
             - layout.border.top
             - layout.border.bottom)
             .max(0.0);
+        self.measured = true;
     }
 }

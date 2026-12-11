@@ -1,5 +1,5 @@
 use crate::dom_attributes::NativeAttributes;
-use dom_query::NodeRef;
+use dom_query::{Document, NodeRef};
 use lightningcss::{
     properties::font::AbsoluteFontWeight, stylesheet::PrinterOptions, traits::ToCss,
 };
@@ -289,17 +289,14 @@ impl Computed {
 }
 
 pub(crate) fn resolve(
+    document: &Document,
     target: NodeRef<'_>,
     sources: &Sources<'_>,
     media: &MediaEnvironment,
     work: &mut Work<'_>,
 ) -> Result<Computed> {
     let cascade = sources.cascade;
-    if cascade.has_containers() {
-        return Err(Error::Dom(
-            "layout unsupported: computed style container queries".into(),
-        ));
-    }
+    let mut containers = AncestorContainers::new(cascade);
     let mut variables = Variables::default();
     let mut fonts = crate::fonts::Context::new(media);
     let mut font_traits = crate::font_traits::Computed::default();
@@ -322,6 +319,7 @@ pub(crate) fn resolve(
     let mut sizes_declared = DeclaredSizes::default();
     for (depth, node) in ancestors(target)?.into_iter().enumerate() {
         work.charge()?;
+        let snapshot = containers.snapshot(document, node, sources, media, work)?;
         let inline = sources.inline.get(&node.id).cloned().map_or_else(
             || {
                 Declarations::parse(node.null_attribute("style").as_deref().unwrap_or_default())
@@ -329,14 +327,8 @@ pub(crate) fn resolve(
             },
             Ok,
         )?;
-        let mut declarations = cascade.resolve(
-            node,
-            &inline,
-            None,
-            &crate::containers::Snapshot::new(),
-            Some(&sources.controls),
-            work,
-        )?;
+        let mut declarations =
+            cascade.resolve(node, &inline, None, snapshot, Some(&sources.controls), work)?;
         (declarations, variables) =
             declarations.compute_registered(&variables, &cascade.registrations, work)?;
         let declarations = crate::html_boxes::computed_defaults(node, declarations)?;
@@ -368,6 +360,9 @@ pub(crate) fn resolve(
         display = display.compute(node, &declarations, depth == 0, false)?;
         sizes_declared = sizes_declared.compute(&declarations, &fonts);
         box_visible &= !display.none();
+        if node.id != target.id {
+            containers.record(node, &declarations, fonts)?;
+        }
     }
     Ok(Computed {
         used_box: None,
@@ -391,6 +386,74 @@ pub(crate) fn resolve(
         transitions,
         transform,
     })
+}
+
+/// Query containers among the target's ancestors. A container rule only
+/// matches against an ancestor container, so layout measures them only once a
+/// rule below one of them matches by selector.
+struct AncestorContainers {
+    rules: bool,
+    snapshot: crate::containers::Snapshot,
+    laid_out: bool,
+}
+
+impl AncestorContainers {
+    fn new(cascade: &crate::cascade::Cascade) -> Self {
+        Self {
+            rules: cascade.has_containers(),
+            snapshot: crate::containers::Snapshot::new(),
+            laid_out: false,
+        }
+    }
+
+    fn snapshot(
+        &mut self,
+        document: &Document,
+        node: NodeRef<'_>,
+        sources: &Sources<'_>,
+        media: &MediaEnvironment,
+        work: &mut Work<'_>,
+    ) -> Result<&crate::containers::Snapshot> {
+        if !self.laid_out
+            && !self.snapshot.is_empty()
+            && sources
+                .cascade
+                .queries_containers(node, Some(&sources.controls), work)?
+        {
+            self.snapshot.extend(
+                crate::layout::containers(document, sources, media, work).map_err(unsupported)?,
+            );
+            self.laid_out = true;
+        }
+        Ok(&self.snapshot)
+    }
+
+    fn record(
+        &mut self,
+        node: NodeRef<'_>,
+        declarations: &Declarations,
+        fonts: crate::fonts::Context,
+    ) -> Result<()> {
+        if self.rules
+            && let Some(container) =
+                crate::containers::Container::declared(declarations, fonts).map_err(unsupported)?
+        {
+            self.snapshot.entry(node.id).or_insert(container);
+        }
+        Ok(())
+    }
+}
+
+fn unsupported(error: Error) -> Error {
+    match error {
+        Error::Dom(message) => Error::Unsupported(format!(
+            "computed style container query: {}",
+            message
+                .strip_prefix("layout unsupported: ")
+                .unwrap_or(&message)
+        )),
+        error => error,
+    }
 }
 
 fn ancestors(target: NodeRef<'_>) -> Result<Vec<NodeRef<'_>>> {

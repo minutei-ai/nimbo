@@ -1273,6 +1273,18 @@ fn scene<T>(
     Err(Error::Limit("container layout passes"))
 }
 
+/// Measured query containers from the stable scene, keyed by element.
+pub(crate) fn containers(
+    document: &Document,
+    sources: &Sources<'_>,
+    media: &MediaEnvironment,
+    work: &mut Work<'_>,
+) -> Result<crate::containers::Snapshot> {
+    scene(document, sources, media, work, |tree| {
+        Ok(std::mem::take(&mut tree.next_containers))
+    })
+}
+
 mod intersection;
 pub(crate) use intersection::Margins;
 
