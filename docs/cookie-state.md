@@ -23,16 +23,26 @@ public browser clients, logs, telemetry or shared caches. This API is a trusted
 host capability, not a new guest header or document-cookie API.
 
 The native cookie owner serializes expiry, scope and attributes. Import checks
-the exact origin, version, native cookie rules and quotas before replacing the
-jar atomically. A state from another origin, malformed state, invalid entries
-or a quota failure leaves the existing jar unchanged. Session cookies remain
-session cookies; persistent expiry is preserved rather than extending Max-Age
-on each restore. Expired cookies are omitted. Browser JavaScript still cannot
-read or overwrite `HttpOnly` cookies.
+the exact origin, version and native cookie rules before replacing the jar
+atomically. A state from another origin, malformed state or invalid entries
+leave the existing jar unchanged. Session cookies remain session cookies;
+persistent expiry is preserved rather than extending Max-Age on each restore.
+Expired cookies are omitted. Browser JavaScript still cannot read or overwrite
+`HttpOnly` cookies.
 
-The existing jar limits are 128 cookies and 64 KiB of cookie data. Serialized
-state is independently capped at 256 KiB; authenticated HTTP extraction input
-is capped at 512 KiB, including the state, expression and other options.
+The jar holds at most 128 cookies and 64 KiB of cookie data. A new cookie that
+would pass either limit is still stored: the jar first drops expired cookies,
+then evicts the cookies it sent or stored least recently, as
+[RFC 6265 section 5.3](https://www.rfc-editor.org/rfc/rfc6265#section-5.3)
+describes. A long crawl that receives a new cookie name on every response keeps
+working and keeps its newest cookies. A single cookie that alone passes 64 KiB
+(for example a cookie without `Path` set from a very long URL) is ignored, so it
+cannot push out every other cookie. Imported state over these limits is
+trimmed the same way and keeps its last entries. The state does not record when
+each cookie was last sent, so a restored jar ranks cookies by creation order
+until its next request. Serialized state is independently capped at 256 KiB;
+authenticated HTTP extraction input is capped at 512 KiB, including the state,
+expression and other options.
 Web Storage and DOM state are not exported. Page and transport budgets restart
 for each extraction. Cookie handoff does not create a persistent browser process.
 

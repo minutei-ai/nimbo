@@ -60,23 +60,34 @@ async function cookiesExpirationCase() {
   const header = await fetch('/cookies/echo').then(response => response.json());
   return { before, after, httpExpired: !header.includes('short=yes') };
 }
-function cookiesCountCase() {
-  let count = 0;
-  let limited = false;
+async function cookiesCountCase() {
+  const echo = path => fetch(path).then(response => response.json());
+  document.cookie = 'used=yes; Path=/outside';
+  document.cookie = 'idle=yes; Path=/cookies-other';
+  await echo('/outside/echo');
+  let accepted = true;
   try {
-    for (; count < 127; count++) document.cookie = `item${count}=yes; Path=/`;
-  } catch (error) { limited = String(error).includes('cookie budget'); }
-  document.cookie = 'item0=; Path=/; Max-Age=0';
-  document.cookie = 'recovered=yes; Path=/';
-  return { limited, count: count === 126, atomic: !document.cookie.includes('item126='), recovered: document.cookie.includes('recovered=yes') };
+    for (let count = 0; count < 124; count++) document.cookie = `item${count}=yes; Path=/`;
+  } catch { accepted = false; }
+  const lru = (await echo('/outside/echo')).includes('used=yes')
+    && !(await echo('/cookies-other/echo')).includes('idle=yes');
+  try {
+    for (let count = 124; count < 200; count++) document.cookie = `item${count}=yes; Path=/`;
+  } catch { accepted = false; }
+  const names = document.cookie.split('; ').map(pair => pair.slice(0, pair.indexOf('=')));
+  return { accepted, lru, newest: names.at(-1) === 'item199' && !names.includes('item72'), count: names.length === 128 };
 }
 function cookiesBytesCase() {
-  let limited = false;
-  let count = 0;
+  let accepted = true;
   try {
-    for (; count < 30; count++) document.cookie = `bytes${count}=${'a'.repeat(3000)}; Path=/`;
-  } catch (error) { limited = String(error).includes('cookie budget'); }
-  document.cookie = 'bytes0=; Path=/; Max-Age=0';
-  document.cookie = 'bytesRecovered=yes; Path=/';
-  return { limited, bytes: count > 15 && count < 25, atomic: !document.cookie.includes(`bytes${count}=`), recovered: document.cookie.includes('bytesRecovered=yes') };
+    for (let count = 0; count < 30; count++) document.cookie = `bytes${count}=${'a'.repeat(3000)}; Path=/`;
+    document.cookie = `oversized=${'a'.repeat(5000)}; Path=/`;
+  } catch { accepted = false; }
+  const names = document.cookie.split('; ').map(pair => pair.slice(0, pair.indexOf('='))).filter(name => name.startsWith('bytes'));
+  return {
+    accepted,
+    newest: names.every((name, index) => name === `bytes${30 - names.length + index}`),
+    bytes: names.length > 15 && names.length < 25,
+    oversized: !document.cookie.includes('oversized='),
+  };
 }

@@ -2639,14 +2639,18 @@ in trustworthy contexts, HttpOnly protection and selected cookie prefix rules.
 HTTP redirects and page fetches update the same jar. Guest bridge functions are
 removed from page globals before scripts execute. Native Browser instances keep
 their session across navigations; each Worker extraction starts a fresh session.
-The session is capped at 128 cookies and 64 KiB of cookie metadata. Rejected
-budget writes leave prior cookies intact, and deletion releases capacity.
+The session is capped at 128 cookies and 64 KiB of cookie metadata. A write
+past either cap drops expired cookies, then evicts the least recently sent or
+stored cookies (RFC 6265 section 5.3); the cookie being written always stays.
+Cookie lines over 4,096 bytes, and a cookie whose own metadata passes 64 KiB,
+are ignored without evicting anything.
 
 A shared synthetic fixture checks 14 contracts across 64 fresh documents:
 896 assertions in native Rust and 896 in real HTTP/workerd/Wasm. The same
 896 assertions pass in [ordinary Chromium 153](evidence/cookies-chromium.json).
 Separate real-time tests wait for a one-second cookie to expire and validate
-count/byte-budget recovery. These supplementary tests exercise engine contracts;
+count and byte-budget eviction order, including a cookie kept because it was
+sent recently and an idle older one evicted. These supplementary tests exercise engine contracts;
 original upstream fixtures and assertions remain unchanged.
 
 The original pinned URL WPT subset was repeated after this change and produced
