@@ -772,6 +772,11 @@ impl Tree<'_, '_> {
                 &self.fonts.borrow(),
                 self.work,
             )?;
+            if let Some(container) =
+                crate::containers::Container::declared(&declarations, context.fonts)?
+            {
+                self.next_containers.insert(node.id, container);
+            }
             return self.children(node, depth, &variables, formatting, &context, output);
         }
         let context = parent_context.compute(
@@ -1255,10 +1260,9 @@ fn scene<T>(
             tree.validate_automatic_overflow()?;
         }
         for (node, container) in &mut tree.next_containers {
-            let id = tree
-                .ids
-                .get(node)
-                .ok_or_else(|| unsupported("missing box"))?;
+            let Some(id) = tree.ids.get(node) else {
+                continue;
+            };
             container.measure(
                 tree.boxes
                     .layout(*id)
