@@ -92,7 +92,9 @@ against that budget. The codec also receives the budget as its best-effort
 allocation limit; this is not a strict bound on peak process memory. An image
 over the budget, or one whose pixel data is corrupt, paints as broken: its box
 keeps its size and background but holds no image pixels, and the screenshot or
-PDF still succeeds. Decoded pixels are not cached between paints.
+PDF still succeeds. Decoded pixels are not cached between paints. Each decode
+first checks the page deadline and cancellation, so a screenshot or PDF of a
+page with many images stops at the page timeout instead of decoding the rest.
 
 Width descriptors, responsive `sizes`, CORS attributes, lazy loading,
 zero-density candidates and unsupported URL schemes fail explicitly. This subset

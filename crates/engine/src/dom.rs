@@ -1225,7 +1225,7 @@ impl Dom {
         let edges = self.paint_edges(id)?;
         let border_color = self.paint_border_color(id)?;
         let shadow = self.paint_shadow_value(id)?;
-        let image = self.paint_image(id);
+        let image = self.paint_image(id)?;
         let text = self.paint_text(id)?;
         Ok(crate::paint::Layer::new(
             role,
@@ -1308,13 +1308,13 @@ impl Dom {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn paint_image(&self, id: NodeId) -> Option<crate::paint::ImagePaint> {
-        let pixels = self.images.borrow().bitmap(id)?;
-        Some(crate::paint::ImagePaint {
+    fn paint_image(&self, id: NodeId) -> Result<Option<crate::paint::ImagePaint>> {
+        let pixels = self.images.borrow().bitmap(id, &self.check)?;
+        Ok(pixels.map(|pixels| crate::paint::ImagePaint {
             width: pixels.width,
             height: pixels.height,
             rgba: pixels.rgba,
-        })
+        }))
     }
 
     #[cfg(not(target_arch = "wasm32"))]

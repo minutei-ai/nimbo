@@ -528,15 +528,24 @@ impl Images {
 
     /// Decoded RGBA of a settled image, at its natural pixel size.
     ///
-    /// Pixels are decoded on each call within the per-image byte budget. `None`
-    /// means the image paints as broken: it has no source, its pixels exceed the
-    /// budget or its data does not decode.
+    /// Pixels are decoded on each call within the per-image byte budget, after
+    /// `check` passes, so a page with many images stops painting at its deadline.
+    /// `Ok(None)` means the image paints as broken: it has no source, its pixels
+    /// exceed the budget or its data does not decode.
+    ///
+    /// # Errors
+    /// Returns the `check` error, such as the navigation deadline, before decoding.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn bitmap(&self, id: NodeId) -> Option<Pixels> {
-        match self.settled.get(&id)? {
-            Settled::Current(loaded) => pixels(loaded.encoded.as_deref()?, self.maximum),
-            Settled::Empty(_) => None,
-        }
+    pub(crate) fn bitmap(&self, id: NodeId, check: &crate::BudgetCheck) -> Result<Option<Pixels>> {
+        let Some(Settled::Current(Loaded {
+            encoded: Some(bytes),
+            ..
+        })) = self.settled.get(&id)
+        else {
+            return Ok(None);
+        };
+        check()?;
+        Ok(pixels(bytes, self.maximum))
     }
 }
 
@@ -685,6 +694,55 @@ mod picture_tests {
                 Err(Error::Limit("DOM operations"))
             ));
         }
+        Ok(())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn bitmap_checks_the_page_deadline_before_decoding() -> Result<()> {
+        let document = Document::from(
+            "<img src='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAQCAIAAAD4YuoOAAAAIElEQVR4nGOUiG5hoCVgoqnpoxaMWjBqwagFoxZQCQAAPoABFyfb9jYAAAAASUVORK5CYII='>",
+        );
+        let limits = Limits::default();
+        let origin = url::Url::parse("https://example.test/")
+            .map_err(|error| Error::InvalidUrl(error.to_string()))?;
+        let mut images = Images::new(
+            document.root().id,
+            origin,
+            limits.max_response_bytes,
+            Rc::new(MediaEnvironment::default()),
+        );
+        let mut operations = 0;
+        let mut work = crate::layout::Work::new(
+            &mut operations,
+            limits.max_dom_operations,
+            limits.max_layout_nodes,
+        );
+        images.discover(&document, &mut work)?;
+        let Some(super::Action::Inline { owner, .. }) =
+            images.next(&document, None, &mut work, |_| true)?
+        else {
+            return Err(Error::Dom("missing inline image".into()));
+        };
+        let node = document
+            .tree
+            .get(&owner)
+            .ok_or_else(|| Error::Dom("missing image node".into()))?;
+        assert_eq!(
+            images.respond(node, None, None, true, &mut work)?,
+            Some(true)
+        );
+        let expired: crate::BudgetCheck =
+            std::sync::Arc::new(|| Err(Error::Limit("navigation deadline")));
+        assert!(matches!(
+            images.bitmap(owner, &expired),
+            Err(Error::Limit("navigation deadline"))
+        ));
+        let open: crate::BudgetCheck = std::sync::Arc::new(|| Ok(()));
+        let pixels = images
+            .bitmap(owner, &open)?
+            .ok_or_else(|| Error::Dom("missing image pixels".into()))?;
+        assert_eq!((pixels.width, pixels.height), (32, 16));
         Ok(())
     }
 }
