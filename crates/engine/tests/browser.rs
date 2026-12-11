@@ -762,6 +762,7 @@ fn computed_containers_fixture(path: &str) -> String {
         ),
         "resized" => "<style>main{container-type:inline-size;width:800px}@container (min-width:900px){p{color:rgb(255,0,0)}}</style><main><p id=first></p><p id=second></p></main>".into(),
         "contents" => "<style>main{container-type:inline-size;width:800px}section{container-type:inline-size;display:contents}@container (max-width:900px){p{color:rgb(255,0,0);width:100px}}</style><main><section><p id=c></p></section></main>".into(),
+        "unreached" => "<style>main{container-type:scroll-state}@container (min-width:1px){.reached{color:rgb(255,0,0)}}</style><main><p id=plain></p><p id=reached class=reached></p></main>".into(),
         "layout-gap" | "layout-gap-queried" => format!(
             "<style>main{{container-type:inline-size;width:800px}}@container (min-width:1px){{.queried{{color:rgb(255,0,0)}}}}</style><ul><li></li></ul><main><p id=plain></p><p id=queried class=queried></p></main><script>globalThis.plainColor=getComputedStyle(document.getElementById('plain')).color{}</script>",
             if path.ends_with("-queried") { ";getComputedStyle(document.getElementById('queried')).color" } else { "" }
@@ -2215,6 +2216,28 @@ fn computed_style_container_queries_follow_container_size_changes() -> TestResul
     assert_eq!(
         page.evaluate("(()=>{const main=document.querySelector('main');const color=id=>getComputedStyle(document.getElementById(id)).color;const colors=[color('first')];main.style.width='1000px';colors.push(color('first'),color('second'));main.style.width='800px';colors.push(color('second'));return colors})()")?,
         json!(["rgb(0, 0, 0)", "rgb(255, 0, 0)", "rgb(255, 0, 0)", "rgb(0, 0, 0)"])
+    );
+    Ok(())
+}
+
+#[test]
+fn computed_style_checks_container_declarations_only_when_a_rule_reaches_them() -> TestResult {
+    let fixture = Fixture::new()?;
+    let page = fixture
+        .browser()?
+        .navigate(&fixture.path("/computed-containers/unreached"))?;
+    assert_eq!(
+        page.evaluate("getComputedStyle(document.getElementById('plain')).color")?,
+        json!("rgb(0, 0, 0)")
+    );
+    let failure = page
+        .evaluate("getComputedStyle(document.getElementById('reached')).color")
+        .err()
+        .map(|error| error.to_string());
+    assert!(
+        failure.as_deref().is_some_and(|message| message
+            .contains("unsupported: computed style container query: container type")),
+        "{failure:?}"
     );
     Ok(())
 }

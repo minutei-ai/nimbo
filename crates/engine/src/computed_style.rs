@@ -365,7 +365,7 @@ pub(crate) fn resolve(
         sizes_declared = sizes_declared.compute(&declarations, &fonts);
         box_visible &= !display.none();
         if node.id != target.id {
-            containers.record(node, &declarations, fonts)?;
+            containers.record(node, &declarations, fonts);
         }
     }
     Ok(Computed {
@@ -393,11 +393,13 @@ pub(crate) fn resolve(
 }
 
 /// Query containers among the target's ancestors. A container rule only
-/// matches against an ancestor container, so layout measures them only once a
-/// rule below one of them matches by selector.
+/// matches against an ancestor container, so layout measures them, and an
+/// unsupported container declaration fails, only once a rule below one of them
+/// matches by selector.
 struct AncestorContainers<'a> {
     rules: bool,
     snapshot: crate::containers::Snapshot,
+    unsupported: Option<Error>,
     measured: &'a mut Option<crate::containers::Snapshot>,
     laid_out: bool,
 }
@@ -410,6 +412,7 @@ impl<'a> AncestorContainers<'a> {
         Self {
             rules: cascade.has_containers(),
             snapshot: crate::containers::Snapshot::new(),
+            unsupported: None,
             measured,
             laid_out: false,
         }
@@ -423,12 +426,15 @@ impl<'a> AncestorContainers<'a> {
         media: &MediaEnvironment,
         work: &mut Work<'_>,
     ) -> Result<&crate::containers::Snapshot> {
-        if !self.laid_out
-            && !self.snapshot.is_empty()
+        let pending = self.unsupported.is_some() || (!self.laid_out && !self.snapshot.is_empty());
+        if pending
             && sources
                 .cascade
                 .queries_containers(node, Some(&sources.controls), work)?
         {
+            if let Some(error) = self.unsupported.take() {
+                return Err(error);
+            }
             if self.measured.is_none() {
                 *self.measured = Some(
                     crate::layout::containers(document, sources, media, work)
@@ -452,19 +458,24 @@ impl<'a> AncestorContainers<'a> {
         node: NodeRef<'_>,
         declarations: &Declarations,
         fonts: crate::fonts::Context,
-    ) -> Result<()> {
-        if self.rules
-            && let Some(container) =
-                crate::containers::Container::declared(declarations, fonts).map_err(unsupported)?
-        {
-            let measured = self
-                .measured
-                .as_ref()
-                .and_then(|measured| measured.get(&node.id))
-                .cloned();
-            self.snapshot.insert(node.id, measured.unwrap_or(container));
+    ) {
+        if !self.rules {
+            return;
         }
-        Ok(())
+        match crate::containers::Container::declared(declarations, fonts) {
+            Ok(Some(container)) => {
+                let measured = self
+                    .measured
+                    .as_ref()
+                    .and_then(|measured| measured.get(&node.id))
+                    .cloned();
+                self.snapshot.insert(node.id, measured.unwrap_or(container));
+            }
+            Ok(None) => {}
+            Err(error) => {
+                self.unsupported.get_or_insert(unsupported(error));
+            }
+        }
     }
 }
 
