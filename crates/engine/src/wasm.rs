@@ -533,8 +533,9 @@ impl WasmCookies {
     }
 
     /// Accepts a Set-Cookie response header using the shared cookie rules.
+    /// A full session evicts its least recently used cookies to make room.
     /// # Errors
-    /// Rejects invalid destinations and exhausted session budgets.
+    /// Rejects invalid destinations.
     pub fn set(&self, url: &str, value: &str) -> Result<(), String> {
         crate::machine::parse_url(url)
             .and_then(|url| self.cookies.set(&url, value, false))

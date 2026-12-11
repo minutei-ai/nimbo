@@ -221,8 +221,11 @@ export class Transport {
           for (const setCookie of response.headers.getSetCookie()) {
             try {
               this.cookies.set(url.href, setCookie);
-            } catch {
-              throw new ScrapeError({ status: 422, reason: "cookie budget limit" });
+            } catch (cause) {
+              throw new ScrapeError({
+                status: 422,
+                reason: cause instanceof Error ? cause.message : String(cause),
+              });
             }
           }
           if ([301, 302, 303, 307, 308].includes(response.status)) {

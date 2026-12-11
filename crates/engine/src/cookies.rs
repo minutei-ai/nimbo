@@ -22,8 +22,15 @@ impl Session {
     }
 }
 
+/// Cookies in creation order, which the Cookie header keeps among equal paths.
 #[derive(Clone, Default)]
-pub(crate) struct Cookies(Rc<RefCell<Vec<Cookie<'static>>>>);
+pub(crate) struct Cookies(Rc<RefCell<Vec<Stored>>>);
+
+/// A cookie and the session tick at which it was last stored or sent.
+struct Stored {
+    cookie: Cookie<'static>,
+    last_access: u64,
+}
 
 impl fmt::Debug for Cookies {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -61,21 +68,44 @@ struct Snapshot {
     cookies: Vec<Cookie<'static>>,
 }
 
-fn check_budget(cookies: &[Cookie<'_>]) -> Result<()> {
-    let bytes: usize = cookies
+fn next_access(store: &[Stored]) -> u64 {
+    store
         .iter()
-        .map(|cookie| {
-            cookie
-                .to_string()
-                .len()
-                .saturating_add(cookie.path.len())
-                .saturating_add(cookie.domain.as_cow().map_or(0, |domain| domain.len()))
-        })
-        .sum();
-    if cookies.len() > 128 || bytes > 65_536 {
-        return Err(Error::Limit("cookie budget"));
+        .map(|stored| stored.last_access.saturating_add(1))
+        .max()
+        .unwrap_or_default()
+}
+
+fn over_budget(store: &[Stored]) -> bool {
+    store.len() > 128
+        || store
+            .iter()
+            .map(|Stored { cookie, .. }| {
+                cookie
+                    .to_string()
+                    .len()
+                    .saturating_add(cookie.path.len())
+                    .saturating_add(cookie.domain.as_cow().map_or(0, |domain| domain.len()))
+            })
+            .sum::<usize>()
+            > 65_536
+}
+
+/// Evicts the least recently used cookies until the session fits its budget,
+/// as RFC 6265 section 5.3 orders removal once expired cookies are gone. The
+/// cookie just stored has the latest access, so it is never the one evicted.
+fn evict_excess(store: &mut Vec<Stored>) {
+    while over_budget(store) {
+        let Some(oldest) = store
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, stored)| stored.last_access)
+            .map(|(index, _)| index)
+        else {
+            return;
+        };
+        store.remove(oldest);
     }
-    Ok(())
 }
 
 impl Cookies {
@@ -86,18 +116,23 @@ impl Cookies {
             let _scheme = url.set_scheme("https");
         }
         let mut store = self.0.borrow_mut();
-        store.retain(|cookie| !cookie.is_expired());
+        store.retain(|stored| !stored.cookie.is_expired());
+        let access = next_access(&store);
         let mut selected: Vec<_> = store
-            .iter()
-            .filter(|cookie| {
-                cookie.matches(&url) && !(document && cookie.http_only() == Some(true))
+            .iter_mut()
+            .filter(|stored| {
+                stored.cookie.matches(&url)
+                    && !(document && stored.cookie.http_only() == Some(true))
             })
             .collect();
         // Stable sorting retains creation order, including replacement cookies.
-        selected.sort_by_key(|cookie| Reverse(cookie.path.len()));
+        selected.sort_by_key(|stored| Reverse(stored.cookie.path.len()));
         selected
             .into_iter()
-            .map(|cookie| format!("{}={}", cookie.name(), cookie.value()))
+            .map(|stored| {
+                stored.last_access = access;
+                format!("{}={}", stored.cookie.name(), stored.cookie.value())
+            })
             .collect::<Vec<_>>()
             .join("; ")
     }
@@ -151,19 +186,19 @@ impl Cookies {
             return Ok(());
         }
         let mut store = self.0.borrow_mut();
-        store.retain(|cookie| !cookie.is_expired());
-        let index = store.iter().position(|old| same_key(old, &cookie));
+        store.retain(|stored| !stored.cookie.is_expired());
+        let index = store.iter().position(|old| same_key(&old.cookie, &cookie));
         if index.is_some_and(|index| {
             store
                 .get(index)
-                .is_some_and(|old| document && old.http_only() == Some(true))
+                .is_some_and(|old| document && old.cookie.http_only() == Some(true))
         }) {
             return Ok(());
         }
         let mut cookie_scope = url.clone();
         cookie_scope.set_path(&cookie.path);
         if !secure_context(url)
-            && store.iter().any(|old| {
+            && store.iter().any(|Stored { cookie: old, .. }| {
                 old.secure() == Some(true)
                     && old.name() == cookie.name()
                     && old.domain.matches(url)
@@ -178,27 +213,27 @@ impl Cookies {
             }
             return Ok(());
         }
-        let mut updated = store.clone();
-        if let Some(index) = index {
-            if let Some(old) = updated.get_mut(index) {
-                *old = cookie;
-            }
+        let stored = Stored {
+            cookie,
+            last_access: next_access(&store),
+        };
+        if let Some(old) = index.and_then(|index| store.get_mut(index)) {
+            *old = stored;
         } else {
-            updated.push(cookie);
+            store.push(stored);
         }
-        check_budget(&updated)?;
-        *store = updated;
+        evict_excess(&mut store);
         Ok(())
     }
 
     #[cfg(any(target_arch = "wasm32", test))]
     pub(crate) fn snapshot(&self, url: &Url) -> Result<String> {
-        let mut cookies = self.0.borrow_mut();
-        cookies.retain(|cookie| !cookie.is_expired());
+        let mut store = self.0.borrow_mut();
+        store.retain(|stored| !stored.cookie.is_expired());
         let encoded = serde_json::to_string(&Snapshot {
             version: 1,
             origin: url.origin().ascii_serialization(),
-            cookies: cookies.clone(),
+            cookies: store.iter().map(|stored| stored.cookie.clone()).collect(),
         })?;
         if encoded.len() > 256 * 1024 {
             return Err(Error::Limit("cookie state bytes"));
@@ -218,7 +253,6 @@ impl Cookies {
         if snapshot.origin != url.origin().ascii_serialization() {
             return Err(Error::Origin("cookie state origin mismatch".into()));
         }
-        check_budget(&snapshot.cookies)?;
         let restored = Self::default();
         for cookie in snapshot.cookies {
             if cookie.is_expired() {
@@ -234,13 +268,13 @@ impl Cookies {
             let validated = accepted
                 .iter_mut()
                 .find(|candidate| {
-                    same_key(candidate, &cookie) && candidate.value() == cookie.value()
+                    same_key(&candidate.cookie, &cookie)
+                        && candidate.cookie.value() == cookie.value()
                 })
                 .ok_or_else(|| Error::Unsupported("invalid cookie state entry".into()))?;
-            validated.expires = cookie.expires;
+            validated.cookie.expires = cookie.expires;
         }
         let cookies = std::mem::take(&mut *restored.0.borrow_mut());
-        check_budget(&cookies)?;
         *self.0.borrow_mut() = cookies;
         Ok(())
     }
@@ -256,6 +290,7 @@ impl Cookies {
                         cookies
                             .set(&url, &value, true)
                             .map_err(|error| Exception::throw_message(&ctx, &error.to_string()))?;
+                        return Ok(String::new());
                     }
                     Ok::<_, rquickjs::Error>(cookies.header(&url, true))
                 },
@@ -266,7 +301,8 @@ impl Cookies {
 
 #[cfg(test)]
 mod tests {
-    use super::Cookies;
+    use super::{Cookies, Snapshot};
+    use cookie_store::Cookie;
     use url::Url;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -298,8 +334,12 @@ mod tests {
         assert_eq!(resumed.header(&issued_at, true), "");
         assert_eq!(resumed.header(&home, false), "");
         assert_eq!(
-            jar.0.borrow().first().map(|cookie| &cookie.expires),
-            resumed.0.borrow().first().map(|cookie| &cookie.expires)
+            jar.0.borrow().first().map(|stored| &stored.cookie.expires),
+            resumed
+                .0
+                .borrow()
+                .first()
+                .map(|stored| &stored.cookie.expires)
         );
         assert!(
             resumed
@@ -309,6 +349,62 @@ mod tests {
         assert_eq!(resumed.header(&issued_at, false), "captcha=issued");
         assert!(resumed.restore(&home, "invalid").is_err());
         assert_eq!(resumed.header(&issued_at, false), "captcha=issued");
+        Ok(())
+    }
+
+    #[test]
+    fn full_jars_evict_expired_then_least_recently_used_cookies() -> TestResult {
+        let root = Url::parse("https://example.test/")?;
+        let used = Url::parse("https://example.test/used/page")?;
+        let idle = Url::parse("https://example.test/idle/page")?;
+        let jar = Cookies::default();
+        jar.set(&root, "expiring=yes; Max-Age=60", false)?;
+        jar.set(&used, "used=yes; Path=/used", false)?;
+        jar.set(&idle, "idle=yes; Path=/idle", false)?;
+        for index in 0..125 {
+            jar.set(&root, &format!("item{index}=yes"), false)?;
+        }
+        jar.header(&used, false);
+        let past = Cookie::parse("gone=yes; Expires=Thu, 01 Jan 1970 00:00:00 GMT", &root)?;
+        if let Some(stored) = jar.0.borrow_mut().first_mut() {
+            stored.cookie.expires = past.expires;
+        }
+        let names = || -> Vec<String> {
+            jar.0
+                .borrow()
+                .iter()
+                .map(|stored| stored.cookie.name().to_owned())
+                .collect()
+        };
+        jar.set(&root, "first=new", false)?;
+        let kept = names();
+        assert_eq!(kept.len(), 128);
+        assert!(!kept.contains(&"expiring".into()));
+        assert!(kept.contains(&"idle".into()) && kept.contains(&"used".into()));
+        jar.set(&root, "second=new", false)?;
+        let kept = names();
+        assert_eq!(kept.len(), 128);
+        assert!(!kept.contains(&"idle".into()));
+        assert!(kept.contains(&"used".into()) && kept.contains(&"item0".into()));
+        Ok(())
+    }
+
+    #[test]
+    fn restore_keeps_the_newest_cookies_of_an_over_budget_state() -> TestResult {
+        let url = Url::parse("https://example.test/")?;
+        let cookies = (0..130)
+            .map(|index| Cookie::parse(format!("item{index}=yes"), &url).map(Cookie::into_owned))
+            .collect::<Result<Vec<_>, _>>()?;
+        let encoded = serde_json::to_string(&Snapshot {
+            version: 1,
+            origin: url.origin().ascii_serialization(),
+            cookies,
+        })?;
+        let jar = Cookies::default();
+        jar.restore(&url, &encoded)?;
+        let header = jar.header(&url, false);
+        assert_eq!(header.split("; ").count(), 128);
+        assert!(header.starts_with("item2=yes; ") && header.ends_with("; item129=yes"));
         Ok(())
     }
 

@@ -2093,6 +2093,43 @@ test("explicit cookie state carries API-issued HttpOnly cookies across fresh pag
   );
 });
 
+test("cookie state keeps the newest cookies when responses outgrow the jar", async () => {
+  await fixture(
+    (request) => {
+      const round = new URL(request.url).searchParams.get("round");
+      const headers = new Headers({ "content-type": "text/html" });
+      for (let index = 0; index < 64; index++)
+        headers.append("set-cookie", `round${round}-${index}=yes; Path=/`);
+      return new Response("<!doctype html><main>session</main>", { headers });
+    },
+    async (worker) => {
+      let cookieState: string | undefined;
+      let names: readonly string[] = [];
+      for (const round of [0, 1, 2]) {
+        // oxlint-disable-next-line eslint/no-await-in-loop
+        const response = await worker.dispatchFetch("https://nimbo.test/scrape", {
+          method: "POST",
+          headers: { authorization: "Bearer test-secret" },
+          body: JSON.stringify({
+            url: `${originFor(worker)}?round=${round}`,
+            ...(cookieState === undefined ? {} : { cookieState }),
+            captureCookieState: true,
+            expression: "document.cookie.split('; ').map(pair => pair.split('=')[0])",
+          }),
+        });
+        expect(response.status).toBe(200);
+        // oxlint-disable-next-line eslint/no-await-in-loop
+        const result = Schema.decodeUnknownSync(Success)(await json(response));
+        cookieState = result.cookieState;
+        names = Schema.decodeUnknownSync(Schema.Array(Schema.String))(result.value);
+      }
+      expect(names).toHaveLength(128);
+      expect(names[0]).toBe("round1-0");
+      expect(names.at(-1)).toBe("round2-63");
+    },
+  );
+});
+
 test.each([
   [4096, 4096, 200],
   [4097, 4096, 422],

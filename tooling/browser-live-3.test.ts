@@ -273,8 +273,8 @@ test.each(["create", "innerHTML"] as const)(
 
 test.each([
   ["cookiesExpirationCase", { before: true, after: true, httpExpired: true }],
-  ["cookiesCountCase", { limited: true, count: true, atomic: true, recovered: true }],
-  ["cookiesBytesCase", { limited: true, bytes: true, atomic: true, recovered: true }],
+  ["cookiesCountCase", { accepted: true, lru: true, newest: true, count: true }],
+  ["cookiesBytesCase", { accepted: true, newest: true, bytes: true, oversized: true }],
 ] as const)(
   "real HTTP → workerd → Wasm: cookie expiry and budgets %s",
   async (functionName, expected) => {

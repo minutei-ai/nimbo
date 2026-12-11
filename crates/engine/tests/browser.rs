@@ -707,6 +707,18 @@ fn serve_page(mut request: Request) -> io::Result<()> {
             "<main>Set</main>".into()
         }
         "/cookie" => format!("<main>{}</main>", request_cookie(&request)),
+        "/idle" => {
+            headers.push(header("Set-Cookie", "idle=yes; Path=/idle")?);
+            format!("<main>{}</main>", request_cookie(&request))
+        }
+        path if path.starts_with("/rotating/") => {
+            let backend = path.trim_start_matches("/rotating/");
+            headers.push(header(
+                "Set-Cookie",
+                &format!("backend{backend}=yes; Path=/rotating"),
+            )?);
+            format!("<main>{}</main>", request_cookie(&request))
+        }
         "/infinite" | "/lifecycle-infinite" => infinite_fixture(request.url()),
         "/bad-js" => "<script>const = ;</script>".into(),
         "/rejected" => "<script>Promise.reject(new Error('failed'));</script>".into(),
@@ -843,6 +855,35 @@ fn reused_host_isolates_cookies_between_sessions() -> TestResult {
     assert_eq!(
         same.evaluate("document.querySelector('main').textContent")?,
         json!("sid=alpha")
+    );
+    Ok(())
+}
+
+#[test]
+fn full_cookie_jars_evict_the_least_recently_used_cookies() -> TestResult {
+    let fixture = Fixture::new()?;
+    let browser = fixture.browser()?;
+    let rotate = |backend: usize| browser.navigate(&fixture.path(&format!("/rotating/{backend}")));
+    for backend in 0..100 {
+        drop(rotate(backend)?);
+    }
+    drop(browser.navigate(&fixture.path("/idle"))?);
+    for backend in 100..200 {
+        drop(rotate(backend)?);
+    }
+    let page = rotate(200)?;
+    let kept: Vec<_> = (72..200)
+        .map(|backend| format!("backend{backend}=yes"))
+        .collect();
+    assert_eq!(
+        page.evaluate("document.querySelector('main').textContent")?,
+        json!(kept.join("; "))
+    );
+    drop(page);
+    let idle = browser.navigate(&fixture.path("/idle"))?;
+    assert_eq!(
+        idle.evaluate("document.querySelector('main').textContent")?,
+        json!("")
     );
     Ok(())
 }
@@ -4421,7 +4462,7 @@ fn document_cookies_share_real_http_state_and_keep_attributes() -> TestResult {
 }
 
 #[test]
-fn document_cookies_expire_with_real_time_and_recover_from_budgets() -> TestResult {
+fn document_cookies_expire_with_real_time_and_evict_beyond_budgets() -> TestResult {
     let fixture = Fixture::new()?;
     for (function, expected) in [
         (
@@ -4430,11 +4471,11 @@ fn document_cookies_expire_with_real_time_and_recover_from_budgets() -> TestResu
         ),
         (
             "cookiesCountCase",
-            json!({"limited":true,"count":true,"atomic":true,"recovered":true}),
+            json!({"accepted":true,"lru":true,"newest":true,"count":true}),
         ),
         (
             "cookiesBytesCase",
-            json!({"limited":true,"bytes":true,"atomic":true,"recovered":true}),
+            json!({"accepted":true,"newest":true,"bytes":true,"oversized":true}),
         ),
     ] {
         let browser = fixture.browser()?;
