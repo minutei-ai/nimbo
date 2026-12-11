@@ -1212,7 +1212,9 @@ rule reaches the element. If that layout or declaration is not supported,
 `getComputedStyle` throws
 `unsupported: computed style container query: <detail>`. The page can catch
 it. If it does not, the extraction fails with that error instead of a later,
-unrelated one. Nine native HTTP tests cover matching, missing and box-less
+unrelated one. Layout limits still apply: on a page with more rendered
+elements than `maxLayoutNodes`, that layout throws
+`resource limit: layout tree: nodes` instead, which the page can also catch. Nine native HTTP tests cover matching, missing and box-less
 containers, unmatched conditions, many reads, a resized container, an
 unsupported container that no rule reaches and an unsupported layout. A real
 Worker case covers matching, an unmatched condition and a resize. The values
