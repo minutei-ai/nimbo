@@ -1057,7 +1057,7 @@ test("inline image data URLs enforce source byte limits", async () => {
   expect(await response.json()).toEqual({ error: "resource limit: image data bytes" });
 });
 
-test("inline image data URLs enforce decoded pixel limits", async () => {
+test("inline image data URLs load when their pixels exceed the response budget", async () => {
   const response = await worker.dispatchFetch("https://nimbo.test/scrape", {
     method: "POST",
     headers: { authorization: "Bearer test-secret" },
@@ -1069,22 +1069,22 @@ test("inline image data URLs enforce decoded pixel limits", async () => {
       maxResponseBytes: 256,
     }),
   });
-  expect(response.status).toBe(422);
-  expect(await response.json()).toEqual({ error: "resource limit: decoded image bytes" });
+  expect(response.status).toBe(200);
+  expect(Schema.decodeUnknownSync(Success)(await response.json()).value).toEqual(["load", 32, 16]);
 });
 
-test("image resources enforce decoded pixel memory", async () => {
+test("image resources load when their pixels exceed the response budget", async () => {
   const response = await worker.dispatchFetch("https://nimbo.test/scrape", {
     method: "POST",
     headers: { authorization: "Bearer test-secret" },
     body: JSON.stringify({
       url: new URL("image-resources/page", origin.url).href,
-      expression: "true",
+      expression: "[loaded.naturalWidth,loaded.naturalHeight,loaded.complete]",
       maxResponseBytes: 256,
     }),
   });
-  expect(response.status).toBe(422);
-  expect(await response.json()).toEqual({ error: "resource limit: decoded image bytes" });
+  expect(response.status).toBe(200);
+  expect(Schema.decodeUnknownSync(Success)(await response.json()).value).toEqual([32, 16, true]);
 });
 
 test("image resources defer empty source errors until parser scripts", async () => {

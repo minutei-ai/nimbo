@@ -236,6 +236,9 @@ impl Page {
     /// background on an element inside a shadow tree is drawn when its host is
     /// visible. Features this bitmap does not contain are named on
     /// [`crate::Screenshot::omitted`]. The call spends the page's `DOM` operation budget.
+    /// Each image is decoded here, not when it loads. An image whose decoded pixels
+    /// exceed [`crate::Limits::max_response_bytes`], or whose data does not decode,
+    /// paints as broken: its box is drawn without image pixels.
     ///
     /// # Errors
     /// Returns an error when layout, a background color, the pixel budget or encoding fails.

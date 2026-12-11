@@ -282,3 +282,71 @@ fn screenshot_paints_glyphs_images_borders_shadows_and_stacking()
     };
     result.and(server_result.map_err(Into::into))
 }
+
+const BUDGET: &str = "<!doctype html><style>html,body{margin:0;padding:0;background:#00ff00}#pic{position:absolute;left:0;top:0;width:32px;height:16px}</style><img id=pic alt=\"\" src=/wide.png>";
+
+fn serve_budget(request: Request) -> io::Result<()> {
+    match request.url() {
+        "/budget" => respond(request, BUDGET),
+        "/wide.png" => {
+            let mut png = io::Cursor::new(Vec::new());
+            image::RgbaImage::from_pixel(64, 32, image::Rgba([255, 0, 0, 255]))
+                .write_to(&mut png, image::ImageFormat::Png)
+                .map_err(io::Error::other)?;
+            let header = Header::from_bytes("Content-Type", "image/png")
+                .map_err(|()| io::Error::other("invalid fixture header"))?;
+            request.respond(Response::from_data(png.into_inner()).with_header(header))
+        }
+        _ => Err(io::Error::other("unexpected fixture request")),
+    }
+}
+
+#[test]
+fn screenshot_paints_an_image_over_the_pixel_budget_as_broken()
+-> Result<(), Box<dyn std::error::Error>> {
+    let server = Server::http("127.0.0.1:0").map_err(io::Error::other)?;
+    let origin = format!("http://{}", server.server_addr());
+    let stop = Arc::new(AtomicBool::new(false));
+    let server_stop = Arc::clone(&stop);
+    let worker = thread::spawn(move || -> io::Result<()> {
+        while !server_stop.load(Ordering::Relaxed) {
+            if let Some(request) = server.recv_timeout(Duration::from_millis(10))? {
+                serve_budget(request)?;
+            }
+        }
+        Ok(())
+    });
+    let media = MediaEnvironment {
+        width: 64,
+        height: 48,
+        ..MediaEnvironment::default()
+    };
+    let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+        for (budget, pixel) in [
+            (Limits::default().max_response_bytes, [255, 0, 0, 255]),
+            (4096, [0, 255, 0, 255]),
+        ] {
+            let limits = Limits {
+                max_response_bytes: budget,
+                ..Limits::default()
+            };
+            let browser = Browser::with_media(&origin, limits, media.clone())?;
+            let page = browser.navigate(&format!("{origin}/budget"))?;
+            assert_eq!(
+                page.evaluate("[pic.naturalWidth,pic.naturalHeight,pic.complete]")?,
+                json!([64, 32, true])
+            );
+            let shot = page.screenshot()?;
+            assert_eq!(sample(&shot.png, 8, 8)?, pixel, "budget {budget}");
+            assert!(page.pdf()?.starts_with(b"%PDF-"));
+        }
+        Ok(())
+    })();
+    stop.store(true, Ordering::Relaxed);
+    let joined = worker.join();
+    let server_result = match joined {
+        Ok(result) => result,
+        Err(_panic) => Err(io::Error::other("fixture server panicked")),
+    };
+    result.and(server_result.map_err(Into::into))
+}
