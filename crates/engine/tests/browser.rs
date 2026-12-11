@@ -741,20 +741,27 @@ fn serve_page(mut request: Request) -> io::Result<()> {
             "<main>Slow</main>".into()
         }
         "/big" => format!("<main>{}</main>", "x".repeat(4096)),
-        "/computed-containers/matched" => "<style>main{container-type:inline-size;width:800px}@container (min-width:1px){p{color:rgb(255,0,0)}}</style><main><p id=inside></p></main><p id=outside></p>".into(),
-        "/computed-containers/elsewhere" => "<style>p{color:rgb(0,128,0)}@container (min-width:1px){p{color:rgb(255,0,0)}}</style><p id=plain></p><script>globalThis.loaded=getComputedStyle(document.getElementById('plain')).color</script>".into(),
-        "/computed-containers/unmatched" => "<style>main{container-type:inline-size;width:800px}@container (min-width:801px){p{color:rgb(255,0,0)}}@container (max-width:800px){p{background-color:rgb(0,0,255)}}</style><main><p id=inside></p></main>".into(),
-        "/computed-containers/boxless" => "<style>main{container-type:inline-size;width:800px}section{container-type:inline-size}@container (max-width:900px){p{color:rgb(255,0,0)}}</style><main><section style=display:none><p id=hidden></p></section><section style=display:contents><p id=contents></p></section><div style=display:none><p id=undisplayed></p></div></main>".into(),
-        "/computed-containers/layout-gap" | "/computed-containers/layout-gap-queried" => format!(
-            "<style>main{{container-type:inline-size;width:800px}}@container (min-width:1px){{.queried{{color:rgb(255,0,0)}}}}</style><ul><li></li></ul><main><p id=plain></p><p id=queried class=queried></p></main><script>globalThis.plainColor=getComputedStyle(document.getElementById('plain')).color{}</script>",
-            if request.url().ends_with("-queried") { ";getComputedStyle(document.getElementById('queried')).color" } else { "" }
-        ),
+        url if url.starts_with("/computed-containers/") => computed_containers_fixture(url),
         _ => {
             status = 404;
             "<main>Not found</main>".into()
         }
     };
     respond(request, body, status, content_type, headers)
+}
+
+fn computed_containers_fixture(path: &str) -> String {
+    match path.trim_start_matches("/computed-containers/") {
+        "matched" => "<style>main{container-type:inline-size;width:800px}@container (min-width:1px){p{color:rgb(255,0,0)}}</style><main><p id=inside></p></main><p id=outside></p>".into(),
+        "elsewhere" => "<style>p{color:rgb(0,128,0)}@container (min-width:1px){p{color:rgb(255,0,0)}}</style><p id=plain></p><script>globalThis.loaded=getComputedStyle(document.getElementById('plain')).color</script>".into(),
+        "unmatched" => "<style>main{container-type:inline-size;width:800px}@container (min-width:801px){p{color:rgb(255,0,0)}}@container (max-width:800px){p{background-color:rgb(0,0,255)}}</style><main><p id=inside></p></main>".into(),
+        "boxless" => "<style>main{container-type:inline-size;width:800px}section{container-type:inline-size}@container (max-width:900px){p{color:rgb(255,0,0)}}</style><main><section style=display:none><p id=hidden></p></section><section style=display:contents><p id=contents></p></section><div style=display:none><p id=undisplayed></p></div></main>".into(),
+        "layout-gap" | "layout-gap-queried" => format!(
+            "<style>main{{container-type:inline-size;width:800px}}@container (min-width:1px){{.queried{{color:rgb(255,0,0)}}}}</style><ul><li></li></ul><main><p id=plain></p><p id=queried class=queried></p></main><script>globalThis.plainColor=getComputedStyle(document.getElementById('plain')).color{}</script>",
+            if path.ends_with("-queried") { ";getComputedStyle(document.getElementById('queried')).color" } else { "" }
+        ),
+        _ => "<main>Not found</main>".into(),
+    }
 }
 
 fn respond(
