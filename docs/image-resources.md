@@ -77,12 +77,13 @@ video, PDF and other document MIME types remain unsupported.
 ## Bounds and unsupported behavior
 
 The existing request count, response-byte, timeout and cancellation limits apply.
-Loading reads only the header, so decoded pixels never count against the page:
-a 2465 by 1000 logo needs 9,860,000 bytes of RGBA, more than `maxResponseBytes`
-allows, but its intrinsic size costs no pixel memory. Each physical dimension is
-limited to 16,384 pixels, and the header parser receives `maxResponseBytes` as
-its allocation limit. A header over either limit ends extraction with a
-resource-limit error rather than becoming an image error.
+Loading reads only the header, not the pixels. The header read is charged
+roughly one row of decoded pixels against `maxResponseBytes`, not the whole
+bitmap: a 2465 by 1000 logo needs 9,860,000 bytes of RGBA, more than
+`maxResponseBytes` allows, but it loads under the default budget. Each physical
+dimension is limited to 16,384 pixels, and the header parser receives
+`maxResponseBytes` as its allocation limit. A header over either limit ends
+extraction with a resource-limit error rather than becoming an image error.
 
 The native page keeps each loaded image's encoded bytes; the Worker keeps none.
 Native screenshots and PDFs decode each painted image's pixels from those bytes,
