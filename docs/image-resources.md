@@ -140,9 +140,11 @@ real HTTP → workerd → Wasm. The same fixture passes in
 its DPR is 2, so the fallback case verifies each engine's effective selection
 rather than requiring the same selected URL at different DPRs. Separate tests
 cover a 2465 by 1000 image whose pixels exceed every allowed response budget, an
-inline image whose pixels exceed a 256-byte budget, a page without initial image
-tags and parser-time empty-source errors. A screenshot test paints an image
-within the budget and paints the same image as broken under a smaller budget.
+inline image whose pixels exceed a 256-byte budget, an inline image 16,385
+pixels wide that ends extraction while one 16,384 pixels wide loads, a page
+without initial image tags and parser-time empty-source errors. A screenshot
+test paints an image within the budget and paints the same image as broken
+under a smaller budget.
 Fixtures contain generated images only.
 
 The shared `image-data.txt` fixture covers parser-time events, detached images,

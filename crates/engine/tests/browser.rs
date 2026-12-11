@@ -6688,6 +6688,30 @@ fn image_data_urls_load_when_pixels_exceed_the_response_budget() -> TestResult {
 }
 
 #[test]
+fn image_data_urls_end_extraction_past_the_axis_limit() -> TestResult {
+    let fixture = Fixture::new()?;
+    let page = fixture
+        .browser()?
+        .navigate(&fixture.path("/image-resources/empty"))?;
+    let load = |png: &str| {
+        page.evaluate(&format!("new Promise(resolve=>{{const image=new Image();const done=event=>resolve([event.type,image.naturalWidth,image.naturalHeight]);image.onload=done;image.onerror=done;image.src='data:image/png;base64,{png}'}})"))
+    };
+    assert_eq!(
+        load(
+            "iVBORw0KGgoAAAANSUhEUgAAQAAAAAABCAAAAAAD9OmEAAAAJ0lEQVR42u3BMQEAAADCoPVPbQwfoAAAAAAAAAAAAAAAAAAAAIC7AUABAAHAen3nAAAAAElFTkSuQmCC"
+        )?,
+        json!(["load", 16_384, 1])
+    );
+    assert!(matches!(
+        load(
+            "iVBORw0KGgoAAAANSUhEUgAAQAEAAAABCAAAAADsNoK6AAAAJ0lEQVR42u3BMQEAAADCoPVPbQwfoAAAAAAAAAAAAAAAAAAAAIC/AUACAAFZrYGoAAAAAElFTkSuQmCC"
+        ),
+        Err(Error::Limit("decoded image bytes"))
+    ));
+    Ok(())
+}
+
+#[test]
 fn image_resources_read_intrinsic_size_without_decoding_pixels() -> TestResult {
     let fixture = Fixture::new()?;
     let page = fixture
