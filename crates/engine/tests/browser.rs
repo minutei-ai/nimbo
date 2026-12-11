@@ -756,6 +756,11 @@ fn computed_containers_fixture(path: &str) -> String {
         "elsewhere" => "<style>p{color:rgb(0,128,0)}@container (min-width:1px){p{color:rgb(255,0,0)}}</style><p id=plain></p><script>globalThis.loaded=getComputedStyle(document.getElementById('plain')).color</script>".into(),
         "unmatched" => "<style>main{container-type:inline-size;width:800px}@container (min-width:801px){p{color:rgb(255,0,0)}}@container (max-width:800px){p{background-color:rgb(0,0,255)}}</style><main><p id=inside></p></main>".into(),
         "boxless" => "<style>main{container-type:inline-size;width:800px}section{container-type:inline-size}@container (max-width:900px){p{color:rgb(255,0,0)}}</style><main><section style=display:none><p id=hidden></p></section><section style=display:contents><p id=contents></p></section><div style=display:none><p id=undisplayed></p></div></main>".into(),
+        "many" => format!(
+            "<style>main{{container-type:inline-size;width:800px}}@container (min-width:1px){{p{{color:rgb(255,0,0)}}}}</style><main>{}</main>",
+            "<p></p>".repeat(100)
+        ),
+        "resized" => "<style>main{container-type:inline-size;width:800px}@container (min-width:900px){p{color:rgb(255,0,0)}}</style><main><p id=first></p><p id=second></p></main>".into(),
         "layout-gap" | "layout-gap-queried" => format!(
             "<style>main{{container-type:inline-size;width:800px}}@container (min-width:1px){{.queried{{color:rgb(255,0,0)}}}}</style><ul><li></li></ul><main><p id=plain></p><p id=queried class=queried></p></main><script>globalThis.plainColor=getComputedStyle(document.getElementById('plain')).color{}</script>",
             if path.ends_with("-queried") { ";getComputedStyle(document.getElementById('queried')).color" } else { "" }
@@ -2170,6 +2175,32 @@ fn computed_style_size_queries_against_containers_without_a_box_are_unknown() ->
     assert_eq!(
         page.evaluate("['hidden','contents','undisplayed'].map(id=>getComputedStyle(document.getElementById(id)).color)")?,
         json!(["rgb(0, 0, 0)", "rgb(0, 0, 0)", "rgb(255, 0, 0)"])
+    );
+    Ok(())
+}
+
+#[test]
+fn computed_style_measures_containers_once_per_document_state() -> TestResult {
+    let fixture = Fixture::new()?;
+    let page = fixture
+        .browser()?
+        .navigate(&fixture.path("/computed-containers/many"))?;
+    assert_eq!(
+        page.evaluate("[...document.querySelectorAll('p')].filter(p=>getComputedStyle(p).color==='rgb(255, 0, 0)').length")?,
+        json!(100)
+    );
+    Ok(())
+}
+
+#[test]
+fn computed_style_container_queries_follow_container_size_changes() -> TestResult {
+    let fixture = Fixture::new()?;
+    let page = fixture
+        .browser()?
+        .navigate(&fixture.path("/computed-containers/resized"))?;
+    assert_eq!(
+        page.evaluate("(()=>{const main=document.querySelector('main');const color=id=>getComputedStyle(document.getElementById(id)).color;const colors=[color('first')];main.style.width='1000px';colors.push(color('first'),color('second'));main.style.width='800px';colors.push(color('second'));return colors})()")?,
+        json!(["rgb(0, 0, 0)", "rgb(255, 0, 0)", "rgb(255, 0, 0)", "rgb(0, 0, 0)"])
     );
     Ok(())
 }

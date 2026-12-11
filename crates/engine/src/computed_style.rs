@@ -288,15 +288,19 @@ impl Computed {
     }
 }
 
+/// Resolves the target's computed values. `measured` caches the document's
+/// measured query containers; the caller clears it whenever the layout
+/// version changes.
 pub(crate) fn resolve(
     document: &Document,
     target: NodeRef<'_>,
     sources: &Sources<'_>,
     media: &MediaEnvironment,
+    measured: &mut Option<crate::containers::Snapshot>,
     work: &mut Work<'_>,
 ) -> Result<Computed> {
     let cascade = sources.cascade;
-    let mut containers = AncestorContainers::new(cascade);
+    let mut containers = AncestorContainers::new(cascade, measured);
     let mut variables = Variables::default();
     let mut fonts = crate::fonts::Context::new(media);
     let mut font_traits = crate::font_traits::Computed::default();
@@ -391,17 +395,22 @@ pub(crate) fn resolve(
 /// Query containers among the target's ancestors. A container rule only
 /// matches against an ancestor container, so layout measures them only once a
 /// rule below one of them matches by selector.
-struct AncestorContainers {
+struct AncestorContainers<'a> {
     rules: bool,
     snapshot: crate::containers::Snapshot,
+    measured: &'a mut Option<crate::containers::Snapshot>,
     laid_out: bool,
 }
 
-impl AncestorContainers {
-    fn new(cascade: &crate::cascade::Cascade) -> Self {
+impl<'a> AncestorContainers<'a> {
+    fn new(
+        cascade: &crate::cascade::Cascade,
+        measured: &'a mut Option<crate::containers::Snapshot>,
+    ) -> Self {
         Self {
             rules: cascade.has_containers(),
             snapshot: crate::containers::Snapshot::new(),
+            measured,
             laid_out: false,
         }
     }
@@ -420,9 +429,19 @@ impl AncestorContainers {
                 .cascade
                 .queries_containers(node, Some(&sources.controls), work)?
         {
-            self.snapshot.extend(
-                crate::layout::containers(document, sources, media, work).map_err(unsupported)?,
-            );
+            if self.measured.is_none() {
+                *self.measured = Some(
+                    crate::layout::containers(document, sources, media, work)
+                        .map_err(unsupported)?,
+                );
+            }
+            if let Some(measured) = self.measured.as_ref() {
+                for (id, container) in &mut self.snapshot {
+                    if let Some(measured_container) = measured.get(id) {
+                        container.clone_from(measured_container);
+                    }
+                }
+            }
             self.laid_out = true;
         }
         Ok(&self.snapshot)
@@ -438,7 +457,12 @@ impl AncestorContainers {
             && let Some(container) =
                 crate::containers::Container::declared(declarations, fonts).map_err(unsupported)?
         {
-            self.snapshot.entry(node.id).or_insert(container);
+            let measured = self
+                .measured
+                .as_ref()
+                .and_then(|measured| measured.get(&node.id))
+                .cloned();
+            self.snapshot.insert(node.id, measured.unwrap_or(container));
         }
         Ok(())
     }
