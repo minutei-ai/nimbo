@@ -764,7 +764,7 @@ fn computed_containers_fixture(path: &str) -> String {
         "contents" => "<style>main{container-type:inline-size;width:800px}section{container-type:inline-size;display:contents}@container (max-width:900px){p{color:rgb(255,0,0);width:100px}}</style><main><section><p id=c></p></section></main>".into(),
         "unreached" => "<style>main{container-type:scroll-state}@container (min-width:1px){.reached{color:rgb(255,0,0)}}</style><main><p id=plain></p><p id=reached class=reached></p></main>".into(),
         "layout-gap" | "layout-gap-queried" => format!(
-            "<style>main{{container-type:inline-size;width:800px}}@container (min-width:1px){{.queried{{color:rgb(255,0,0)}}}}</style><ul><li></li></ul><main><p id=plain></p><p id=queried class=queried></p></main><script>globalThis.plainColor=getComputedStyle(document.getElementById('plain')).color{}</script>",
+            "<style>main{{container-type:inline-size;width:800px}}@container (min-width:1px){{.queried{{color:rgb(255,0,0)}}}}</style><div style=writing-mode:vertical-rl></div><main><p id=plain></p><p id=queried class=queried></p></main><script>globalThis.plainColor=getComputedStyle(document.getElementById('plain')).color{}</script>",
             if path.ends_with("-queried") { ";getComputedStyle(document.getElementById('queried')).color" } else { "" }
         ),
         _ => "<main>Not found</main>".into(),
@@ -2255,7 +2255,8 @@ fn computed_style_container_queries_need_layout_only_when_a_rule_applies() -> Te
     assert!(
         failure
             .as_deref()
-            .is_some_and(|message| message.contains("computed style container query: list marker")),
+            .is_some_and(|message| message
+                .contains("unsupported: computed style container query: writing-mode")),
         "{failure:?}"
     );
     Ok(())
