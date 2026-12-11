@@ -161,6 +161,29 @@ test("real HTTP → workerd → Wasm: container layout work is bounded and fresh
   expect(await healthy.json()).toEqual({ url, engine: "rust-wasm-quickjs", value: 11 });
 });
 
+test("real HTTP → workerd → Wasm: computed style applies container rules and follows resizes", async () => {
+  const url = new URL("geometry-empty", origin.url).href;
+  const response = await worker.dispatchFetch("https://nimbo.test/scrape", {
+    method: "POST",
+    headers: { authorization: "Bearer test-secret" },
+    body: JSON.stringify({
+      url,
+      expression:
+        "(()=>{const sheet=document.createElement('style');sheet.textContent='main{container-type:inline-size;width:800px}@container (min-width:801px){p{color:rgb(255,0,0)}}@container (max-width:800px){p{background-color:rgb(0,0,255)}}';document.head.append(sheet);const main=document.createElement('main');const inside=document.createElement('p');const outside=document.createElement('p');main.append(inside);document.body.append(main,outside);const read=node=>{const style=getComputedStyle(node);return [style.color,style.backgroundColor]};const before=[read(inside),read(outside)];main.style.width='900px';return [...before,read(inside)]})()",
+    }),
+  });
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({
+    url,
+    engine: "rust-wasm-quickjs",
+    value: [
+      ["rgb(0, 0, 0)", "rgb(0, 0, 255)"],
+      ["rgb(0, 0, 0)", "rgba(0, 0, 0, 0)"],
+      ["rgb(255, 0, 0)", "rgba(0, 0, 0, 0)"],
+    ],
+  });
+});
+
 test.each([
   ["document.fonts.ready", "font layout readiness"],
   [
@@ -209,10 +232,6 @@ test.each([
   [
     "(()=>{document.body.style.color='color(display-p3 1 0 0)';return getComputedStyle(document.body).color})()",
     "computed color space",
-  ],
-  [
-    "(()=>{const sheet=document.createElement('style');sheet.textContent='@container (width > 1px){body{outline-width:2px}}';document.head.append(sheet);return getComputedStyle(document.body).outlineWidth})()",
-    "computed style container queries",
   ],
 ])(
   "real HTTP → workerd → Wasm: unsupported computed values %s fail explicitly",

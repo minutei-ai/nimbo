@@ -72,6 +72,7 @@ pub(crate) struct Dom {
     check: crate::BudgetCheck,
     layout_version: usize,
     layout: Option<(usize, crate::layout::Snapshot)>,
+    containers: (usize, Option<crate::containers::Snapshot>),
     scroll: crate::layout::ScrollState,
     sheet_scan: Option<usize>,
     may_have_links: bool,
@@ -160,6 +161,7 @@ impl Dom {
             check,
             layout_version: 0,
             layout: None,
+            containers: (0, None),
             scroll: crate::layout::ScrollState::new(),
             sheet_scan: None,
             may_have_links: parsed.links,
@@ -900,12 +902,16 @@ impl Dom {
             .get(&id)
             .ok_or_else(|| Error::Dom("invalid node handle".into()))?;
         if !self.computed_styles.contains_key(&id) {
+            if self.containers.0 != self.layout_version {
+                self.containers = (self.layout_version, None);
+            }
             let mut work = crate::layout::Work::new(
                 &mut self.operations,
                 self.limits.max_dom_operations,
                 self.limits.max_layout_nodes,
             );
             let values = crate::computed_style::resolve(
+                &self.document,
                 node,
                 &crate::layout::Sources {
                     images: &self.images,
@@ -929,6 +935,7 @@ impl Dom {
                     fonts: &self.fonts,
                 },
                 &self.media,
+                &mut self.containers.1,
                 &mut work,
             )?;
             self.computed_styles.insert(id, values);

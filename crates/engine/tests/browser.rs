@@ -753,12 +753,34 @@ fn serve_page(mut request: Request) -> io::Result<()> {
             "<main>Slow</main>".into()
         }
         "/big" => format!("<main>{}</main>", "x".repeat(4096)),
+        url if url.starts_with("/computed-containers/") => computed_containers_fixture(url),
         _ => {
             status = 404;
             "<main>Not found</main>".into()
         }
     };
     respond(request, body, status, content_type, headers)
+}
+
+fn computed_containers_fixture(path: &str) -> String {
+    match path.trim_start_matches("/computed-containers/") {
+        "matched" => "<style>main{container-type:inline-size;width:800px}@container (min-width:1px){p{color:rgb(255,0,0)}}</style><main><p id=inside></p></main><p id=outside></p>".into(),
+        "elsewhere" => "<style>p{color:rgb(0,128,0)}@container (min-width:1px){p{color:rgb(255,0,0)}}</style><p id=plain></p><script>globalThis.loaded=getComputedStyle(document.getElementById('plain')).color</script>".into(),
+        "unmatched" => "<style>main{container-type:inline-size;width:800px}@container (min-width:801px){p{color:rgb(255,0,0)}}@container (max-width:800px){p{background-color:rgb(0,0,255)}}</style><main><p id=inside></p></main>".into(),
+        "boxless" => "<style>main{container-type:inline-size;width:800px}section{container-type:inline-size}@container (max-width:900px){p{color:rgb(255,0,0)}}</style><main><section style=display:none><p id=hidden></p></section><section style=display:contents><p id=contents></p></section><div style=display:none><p id=undisplayed></p></div></main>".into(),
+        "many" => format!(
+            "<style>main{{container-type:inline-size;width:800px}}@container (min-width:1px){{p{{color:rgb(255,0,0)}}}}</style><main>{}</main>",
+            "<p></p>".repeat(100)
+        ),
+        "resized" => "<style>main{container-type:inline-size;width:800px}@container (min-width:900px){p{color:rgb(255,0,0)}}</style><main><p id=first></p><p id=second></p></main>".into(),
+        "contents" => "<style>main{container-type:inline-size;width:800px}section{container-type:inline-size;display:contents}@container (max-width:900px){p{color:rgb(255,0,0);width:100px}}</style><main><section><p id=c></p></section></main>".into(),
+        "unreached" => "<style>main{container-type:scroll-state}@container (min-width:1px){.reached{color:rgb(255,0,0)}}</style><main><p id=plain></p><p id=reached class=reached></p></main>".into(),
+        "layout-gap" | "layout-gap-queried" => format!(
+            "<style>main{{container-type:inline-size;width:800px}}@container (min-width:1px){{.queried{{color:rgb(255,0,0)}}}}</style><div style=writing-mode:vertical-rl></div><main><p id=plain></p><p id=queried class=queried></p></main><script>globalThis.plainColor=getComputedStyle(document.getElementById('plain')).color{}</script>",
+            if path.ends_with("-queried") { ";getComputedStyle(document.getElementById('queried')).color" } else { "" }
+        ),
+        _ => "<main>Not found</main>".into(),
+    }
 }
 
 fn respond(
@@ -2145,6 +2167,138 @@ fn container_queries_use_actual_ancestor_content_box_sizes() -> TestResult {
     assert!(
         fields.values().all(|value| *value == json!(true)),
         "{result}"
+    );
+    Ok(())
+}
+
+#[test]
+fn computed_style_applies_container_rules_from_an_ancestor_container() -> TestResult {
+    let fixture = Fixture::new()?;
+    let page = fixture
+        .browser()?
+        .navigate(&fixture.path("/computed-containers/matched"))?;
+    assert_eq!(
+        page.evaluate(
+            "['inside','outside'].map(id=>getComputedStyle(document.getElementById(id)).color)"
+        )?,
+        json!(["rgb(255, 0, 0)", "rgb(0, 0, 0)"])
+    );
+    Ok(())
+}
+
+#[test]
+fn computed_style_ignores_container_rules_without_an_ancestor_container() -> TestResult {
+    let fixture = Fixture::new()?;
+    let page = fixture
+        .browser()?
+        .navigate(&fixture.path("/computed-containers/elsewhere"))?;
+    assert_eq!(page.evaluate("loaded")?, json!("rgb(0, 128, 0)"));
+    Ok(())
+}
+
+#[test]
+fn computed_style_leaves_unmatched_container_rules_unapplied() -> TestResult {
+    let fixture = Fixture::new()?;
+    let page = fixture
+        .browser()?
+        .navigate(&fixture.path("/computed-containers/unmatched"))?;
+    assert_eq!(
+        page.evaluate("(()=>{const style=getComputedStyle(document.getElementById('inside'));return [style.color,style.backgroundColor]})()")?,
+        json!(["rgb(0, 0, 0)", "rgb(0, 0, 255)"])
+    );
+    Ok(())
+}
+
+#[test]
+fn computed_style_size_queries_against_containers_without_a_box_are_unknown() -> TestResult {
+    let fixture = Fixture::new()?;
+    let page = fixture
+        .browser()?
+        .navigate(&fixture.path("/computed-containers/boxless"))?;
+    assert_eq!(
+        page.evaluate("['hidden','contents','undisplayed'].map(id=>getComputedStyle(document.getElementById(id)).color)")?,
+        json!(["rgb(0, 0, 0)", "rgb(0, 0, 0)", "rgb(255, 0, 0)"])
+    );
+    Ok(())
+}
+
+#[test]
+fn layout_and_computed_style_select_a_container_without_a_box() -> TestResult {
+    let fixture = Fixture::new()?;
+    let page = fixture
+        .browser()?
+        .navigate(&fixture.path("/computed-containers/contents"))?;
+    assert_eq!(
+        page.evaluate("(()=>{const c=document.getElementById('c');const style=getComputedStyle(c);return [style.color,style.width,c.getBoundingClientRect().width]})()")?,
+        json!(["rgb(0, 0, 0)", "800px", 800])
+    );
+    Ok(())
+}
+
+#[test]
+fn computed_style_measures_containers_once_per_document_state() -> TestResult {
+    let fixture = Fixture::new()?;
+    let page = fixture
+        .browser()?
+        .navigate(&fixture.path("/computed-containers/many"))?;
+    assert_eq!(
+        page.evaluate("[...document.querySelectorAll('p')].filter(p=>getComputedStyle(p).color==='rgb(255, 0, 0)').length")?,
+        json!(100)
+    );
+    Ok(())
+}
+
+#[test]
+fn computed_style_container_queries_follow_container_size_changes() -> TestResult {
+    let fixture = Fixture::new()?;
+    let page = fixture
+        .browser()?
+        .navigate(&fixture.path("/computed-containers/resized"))?;
+    assert_eq!(
+        page.evaluate("(()=>{const main=document.querySelector('main');const color=id=>getComputedStyle(document.getElementById(id)).color;const colors=[color('first')];main.style.width='1000px';colors.push(color('first'),color('second'));main.style.width='800px';colors.push(color('second'));return colors})()")?,
+        json!(["rgb(0, 0, 0)", "rgb(255, 0, 0)", "rgb(255, 0, 0)", "rgb(0, 0, 0)"])
+    );
+    Ok(())
+}
+
+#[test]
+fn computed_style_checks_container_declarations_only_when_a_rule_reaches_them() -> TestResult {
+    let fixture = Fixture::new()?;
+    let page = fixture
+        .browser()?
+        .navigate(&fixture.path("/computed-containers/unreached"))?;
+    assert_eq!(
+        page.evaluate("getComputedStyle(document.getElementById('plain')).color")?,
+        json!("rgb(0, 0, 0)")
+    );
+    let failure = page
+        .evaluate("getComputedStyle(document.getElementById('reached')).color")
+        .err()
+        .map(|error| error.to_string());
+    assert!(
+        failure.as_deref().is_some_and(|message| message
+            .contains("unsupported: computed style container query: container type")),
+        "{failure:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn computed_style_container_queries_need_layout_only_when_a_rule_applies() -> TestResult {
+    let fixture = Fixture::new()?;
+    let browser = fixture.browser()?;
+    let page = browser.navigate(&fixture.path("/computed-containers/layout-gap"))?;
+    assert_eq!(page.evaluate("plainColor")?, json!("rgb(0, 0, 0)"));
+    let failure = browser
+        .navigate(&fixture.path("/computed-containers/layout-gap-queried"))
+        .err()
+        .map(|error| error.to_string());
+    assert!(
+        failure
+            .as_deref()
+            .is_some_and(|message| message
+                .contains("unsupported: computed style container query: writing-mode")),
+        "{failure:?}"
     );
     Ok(())
 }

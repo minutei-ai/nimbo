@@ -1195,6 +1195,31 @@ matches 64/64 in Nimbo and 32/64 in the tested Chromium. This disagreement is
 preserved in the evidence and excluded from the shared parity checks. Broader
 fractional ratio compatibility remains unproven.
 
+`getComputedStyle` applies container rules as well. A container rule only
+matches against an ancestor query container, so an element with no container
+ancestor resolves without layout. Native layout runs only when a container
+rule's selector matches the element, or one of its ancestors, below a
+container. The value then uses the stable snapshots of the scene above. That
+layout runs once per document state: later `getComputedStyle` calls reuse the
+measured containers until the next change that invalidates layout, so reading
+many elements does not repeat it against the DOM-operation budget. A container
+without a principal box (`display: none`, `display: contents` or inside a
+`display: none` subtree) still selects queries, but its size features are
+unknown, so those rules do not apply. Layout selects a `display: contents`
+container the same way, so `getBoundingClientRect` and `getComputedStyle`
+agree. An ancestor's container declaration is checked only when a container
+rule reaches the element. If that layout or declaration is not supported,
+`getComputedStyle` throws
+`unsupported: computed style container query: <detail>`. The page can catch
+it. If it does not, the extraction fails with that error instead of a later,
+unrelated one. Layout limits still apply: on a page with more rendered
+elements than `maxLayoutNodes`, that layout throws
+`resource limit: layout tree: nodes` instead, which the page can also catch. Nine native HTTP tests cover matching, missing and box-less
+containers, unmatched conditions, many reads, a resized container, an
+unsupported container that no rule reaches and an unsupported layout. A real
+Worker case covers matching, an unmatched condition and a resize. The values
+they assert match Chrome for Testing 156.0.8078.4.
+
 ## Contextual font and query lengths
 
 The native scene now computes font-size metadata through the author cascade
@@ -1904,14 +1929,14 @@ HTTP. All 3840 checks pass in Chromium; see
 [the aggregate](evidence/outlines-chromium.json). The checks cover outline styles,
 contextual lengths and math, RGBA/currentColor, layers and importance, computed
 inheritance, invalid declarations, live mutations, detach/reattach, brands and
-read-only writes. Four further Worker cases reject unsupported width/custom
-computed properties, advanced computed color spaces and container-query style
-resolution, then verify fresh-request recovery. A separate Worker case verifies
+read-only writes. Three further Worker cases reject unsupported width/custom
+computed properties and advanced computed color spaces, then verify
+fresh-request recovery. A separate Worker case verifies
 that reading font-size does not eagerly serialize an unsupported color space.
 
 This is partial native resolved style support. Full CSS property enumeration,
 computed shorthands/custom properties, pseudo-elements, UA/platform color defaults,
-complete color spaces, container-query resolution, text shaping, painting,
+complete color spaces, text shaping, painting,
 screenshots and broad browser/WPT parity remain pending.
 
 Public references: [CSS UI outlines](https://drafts.csswg.org/css-ui/#outline-width)

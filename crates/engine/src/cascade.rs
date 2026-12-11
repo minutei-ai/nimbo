@@ -872,6 +872,23 @@ impl Cascade {
         self.rules.iter().any(|rule| !rule.containers.is_empty())
     }
 
+    /// Whether a rule whose selector matches `node` also has container queries.
+    pub(crate) fn queries_containers(
+        &self,
+        node: NodeRef<'_>,
+        controls: Option<&crate::dom::control_selectors::View<'_>>,
+        work: &mut Work<'_>,
+    ) -> Result<bool> {
+        Ok(self
+            .selector_matches(node, None, controls, work)?
+            .iter()
+            .any(|&(rule_index, _)| {
+                self.rules
+                    .get(rule_index)
+                    .is_some_and(|rule| !rule.containers.is_empty())
+            }))
+    }
+
     fn stable_matches(
         &self,
         node: NodeRef<'_>,
