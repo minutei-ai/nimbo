@@ -5,7 +5,7 @@ use std::{
 };
 
 use dom_query::{Document, NodeId, NodeRef};
-use image::{ImageDecoder, ImageReader};
+use image::{ImageDecoder, ImageReader, metadata::Orientation};
 use num_traits::ToPrimitive;
 use serde::Serialize;
 use taffy::Size;
@@ -48,7 +48,7 @@ struct Loaded {
     generation: usize,
     dimensions: Option<Size<f64>>,
     #[cfg(not(target_arch = "wasm32"))]
-    pixels: Option<Pixels>,
+    encoded: Option<Vec<u8>>,
     retry: bool,
 }
 
@@ -57,12 +57,6 @@ pub(crate) struct Pixels {
     pub(crate) width: u32,
     pub(crate) height: u32,
     pub(crate) rgba: Vec<u8>,
-}
-
-struct Decoded {
-    size: Size<f64>,
-    #[cfg(not(target_arch = "wasm32"))]
-    pixels: Pixels,
 }
 
 enum Settled {
@@ -425,23 +419,24 @@ impl Images {
         } else {
             None
         };
-        let decoded = match (
-            inline.as_deref(),
-            response.filter(|response| (200..300).contains(&response.status)),
-        ) {
-            (Some(bytes), _) => decode(bytes, self.maximum)?,
-            (_, Some(response)) => decode(
-                response.raw_body.as_deref().ok_or_else(|| {
+        let response = response.filter(|response| (200..300).contains(&response.status));
+        let body = match (inline.as_deref(), response) {
+            (Some(bytes), _) => Some(bytes),
+            (_, Some(response)) => {
+                let bytes = response.raw_body.as_deref().ok_or_else(|| {
                     Error::Unsupported("image response omitted binary bytes".into())
-                })?,
-                self.maximum,
-            )?,
+                })?;
+                Some(bytes)
+            }
             (None, None) => None,
         };
-        let dimensions = decoded
-            .as_ref()
-            .map(|decoded| {
-                let corrected = decoded.size.map(|value| value / source.density);
+        let size = body
+            .map(|bytes| intrinsic_size(bytes, self.maximum))
+            .transpose()?
+            .flatten();
+        let dimensions = size
+            .map(|size| {
+                let corrected = size.map(|value| value / source.density);
                 corrected.width.to_u32().ok_or_else(|| {
                     Error::Unsupported("image density-corrected width range".into())
                 })?;
@@ -452,7 +447,7 @@ impl Images {
             })
             .transpose()?;
         #[cfg(not(target_arch = "wasm32"))]
-        let pixels = decoded.map(|decoded| decoded.pixels);
+        let encoded = dimensions.and(body).map(<[u8]>::to_vec);
         let success = dimensions.is_some();
         self.settled.insert(
             id,
@@ -461,7 +456,7 @@ impl Images {
                 generation,
                 dimensions,
                 #[cfg(not(target_arch = "wasm32"))]
-                pixels,
+                encoded,
                 retry: false,
             }),
         );
@@ -532,14 +527,14 @@ impl Images {
     }
 
     /// Decoded RGBA of a settled image, at its natural pixel size.
+    ///
+    /// Pixels are decoded on each call within the per-image byte budget. `None`
+    /// means the image paints as broken: it has no source, its pixels exceed the
+    /// budget or its data does not decode.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn bitmap(&self, id: NodeId) -> Option<Pixels> {
         match self.settled.get(&id)? {
-            Settled::Current(loaded) => loaded.pixels.as_ref().map(|pixels| Pixels {
-                width: pixels.width,
-                height: pixels.height,
-                rgba: pixels.rgba.clone(),
-            }),
+            Settled::Current(loaded) => pixels(loaded.encoded.as_deref()?, self.maximum),
             Settled::Empty(_) => None,
         }
     }
@@ -564,8 +559,8 @@ fn decode_data(url: &str, maximum: usize) -> Result<Option<Vec<u8>>> {
     }
 }
 
-fn decode(bytes: &[u8], maximum: usize) -> Result<Option<Decoded>> {
-    let reader = ImageReader::new(Cursor::new(bytes))
+fn reader(bytes: &[u8], maximum: usize) -> Result<Option<ImageReader<Cursor<&[u8]>>>> {
+    let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|error| Error::Unsupported(error.to_string()))?;
     if reader.format().is_none() {
@@ -576,65 +571,64 @@ fn decode(bytes: &[u8], maximum: usize) -> Result<Option<Decoded>> {
     limits.max_alloc = Some(maximum);
     limits.max_image_width = Some(16_384);
     limits.max_image_height = Some(16_384);
-    let mut reader = reader;
     reader.limits(limits);
-    let decoded = (|| {
-        let mut decoder = reader.into_decoder()?;
-        if decoder.total_bytes() > maximum {
-            return Err(image::ImageError::Limits(
-                image::error::LimitError::from_kind(
-                    image::error::LimitErrorKind::InsufficientMemory,
-                ),
-            ));
-        }
-        let orientation = decoder.orientation()?;
-        let mut bitmap = image::DynamicImage::from_decoder(decoder)?;
-        bitmap.apply_orientation(orientation);
-        let rgba = bitmap.into_rgba8();
-        let (width, height) = rgba.dimensions();
-        let samples = u64::from(width)
-            .checked_mul(u64::from(height))
-            .and_then(|pixels| pixels.checked_mul(4))
-            .ok_or_else(|| {
-                image::ImageError::Limits(image::error::LimitError::from_kind(
-                    image::error::LimitErrorKind::InsufficientMemory,
-                ))
-            })?;
-        if samples > maximum {
-            return Err(image::ImageError::Limits(
-                image::error::LimitError::from_kind(
-                    image::error::LimitErrorKind::InsufficientMemory,
-                ),
-            ));
-        }
-        let raw = rgba.into_raw();
-        if u64::try_from(raw.len()).ok() != Some(samples) {
-            return Err(image::ImageError::Limits(
-                image::error::LimitError::from_kind(
-                    image::error::LimitErrorKind::InsufficientMemory,
-                ),
-            ));
-        }
-        #[cfg(target_arch = "wasm32")]
-        let _samples = raw.len();
-        Ok(Decoded {
-            size: Size {
-                width: f64::from(width),
-                height: f64::from(height),
-            },
-            #[cfg(not(target_arch = "wasm32"))]
-            pixels: Pixels {
-                width,
-                height,
-                rgba: raw,
-            },
+    Ok(Some(reader))
+}
+
+/// Oriented intrinsic size from the image header, without decoding pixels.
+fn intrinsic_size(bytes: &[u8], maximum: usize) -> Result<Option<Size<f64>>> {
+    let Some(reader) = reader(bytes, maximum)? else {
+        return Ok(None);
+    };
+    let header = reader.into_decoder().and_then(|mut decoder| {
+        let (width, height) = decoder.dimensions();
+        Ok(match decoder.orientation()? {
+            Orientation::Rotate90
+            | Orientation::Rotate270
+            | Orientation::Rotate90FlipH
+            | Orientation::Rotate270FlipH => (height, width),
+            Orientation::NoTransforms
+            | Orientation::Rotate180
+            | Orientation::FlipHorizontal
+            | Orientation::FlipVertical => (width, height),
         })
-    })();
-    match decoded {
-        Ok(image) => Ok(Some(image)),
+    });
+    match header {
+        Ok((width, height)) => Ok(Some(Size {
+            width: f64::from(width),
+            height: f64::from(height),
+        })),
         Err(image::ImageError::Limits(_)) => Err(Error::Limit("decoded image bytes")),
         Err(_) => Ok(None),
     }
+}
+
+/// Oriented RGBA pixels, or `None` when they exceed `maximum` bytes or fail to decode.
+#[cfg(not(target_arch = "wasm32"))]
+fn pixels(bytes: &[u8], maximum: usize) -> Option<Pixels> {
+    let reader = reader(bytes, maximum).ok().flatten()?;
+    let mut decoder = reader.into_decoder().ok()?;
+    let maximum = u64::try_from(maximum).ok()?;
+    if decoder.total_bytes() > maximum {
+        return None;
+    }
+    let orientation = decoder.orientation().ok()?;
+    let mut bitmap = image::DynamicImage::from_decoder(decoder).ok()?;
+    bitmap.apply_orientation(orientation);
+    let rgba = bitmap.into_rgba8();
+    let (width, height) = rgba.dimensions();
+    let samples = u64::from(width)
+        .checked_mul(u64::from(height))?
+        .checked_mul(4)?;
+    let rgba = rgba.into_raw();
+    if samples > maximum || u64::try_from(rgba.len()).ok() != Some(samples) {
+        return None;
+    }
+    Some(Pixels {
+        width,
+        height,
+        rgba,
+    })
 }
 
 #[cfg(test)]

@@ -2296,7 +2296,30 @@ fn serve_image_resources(request: Request) -> io::Result<()> {
     serve_image_bitmap(request)
 }
 
+/// A small 2465 by 1000 PNG whose RGBA pixels take 9,860,000 bytes.
+fn serve_wide_image(request: Request) -> io::Result<()> {
+    if request.url() == "/image-resources/wide" {
+        return respond(
+            request,
+            "<!doctype html><img id=logo src=/image-resources/wide.png><script>logo.onload=()=>logo.dataset.event='load';logo.onerror=()=>logo.dataset.event='error'</script><p id=text>text</p>".into(),
+            200,
+            "text/html",
+            Vec::new(),
+        );
+    }
+    let mut png = io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(2465, 1000, image::Rgba([255, 255, 255, 255]))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .map_err(io::Error::other)?;
+    request.respond(
+        Response::from_data(png.into_inner()).with_header(header("Content-Type", "image/png")?),
+    )
+}
+
 fn serve_image_bitmap(request: Request) -> io::Result<()> {
+    if request.url().starts_with("/image-resources/wide") {
+        return serve_wide_image(request);
+    }
     if matches!(
         request.url(),
         "/image-resources/untyped.png" | "/image-resources/untyped.jpeg"
@@ -6647,7 +6670,7 @@ fn image_data_urls_bound_decoded_source_bytes() -> TestResult {
 }
 
 #[test]
-fn image_data_urls_bound_decoded_pixel_bytes() -> TestResult {
+fn image_data_urls_load_when_pixels_exceed_the_response_budget() -> TestResult {
     let fixture = Fixture::new()?;
     let browser = Browser::new(
         &fixture.url,
@@ -6657,27 +6680,23 @@ fn image_data_urls_bound_decoded_pixel_bytes() -> TestResult {
         },
     )?;
     let page = browser.navigate(&fixture.path("/image-resources/empty"))?;
-    assert!(matches!(
-        page.evaluate(include_str!("fixtures/image-data-pixel-limit.txt")),
-        Err(Error::Limit("decoded image bytes"))
-    ));
+    assert_eq!(
+        page.evaluate(include_str!("fixtures/image-data-pixel-limit.txt"))?,
+        json!(["load", 32, 16])
+    );
     Ok(())
 }
 
 #[test]
-fn image_resources_enforce_decoded_memory_before_allocating_pixels() -> TestResult {
+fn image_resources_read_intrinsic_size_without_decoding_pixels() -> TestResult {
     let fixture = Fixture::new()?;
-    let browser = Browser::new(
-        &fixture.url,
-        Limits {
-            max_response_bytes: 256,
-            ..Limits::default()
-        },
-    )?;
-    assert!(matches!(
-        browser.navigate(&fixture.path("/image-resources/page")),
-        Err(Error::Limit("decoded image bytes"))
-    ));
+    let page = fixture
+        .browser()?
+        .navigate(&fixture.path("/image-resources/wide"))?;
+    assert_eq!(
+        page.evaluate("[text.textContent,logo.naturalWidth,logo.naturalHeight,logo.complete,logo.dataset.event]")?,
+        json!(["text", 2465, 1000, true, "load"])
+    );
     Ok(())
 }
 

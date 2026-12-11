@@ -1,6 +1,6 @@
 # Native image resources
 
-The page owns image discovery, source selection, requests and decoded intrinsic
+The page owns image discovery, source selection, requests and intrinsic
 metadata in Rust. QuickJS exposes branded `HTMLImageElement` objects and `Image()`;
 requests use the existing native transport in both the CLI and Worker/Wasm.
 There is no external browser backend.
@@ -9,16 +9,17 @@ There is no external browser backend.
 
 HTML `img` elements expose `src`, `srcset`, `sizes`, `alt`, `complete`, `currentSrc`,
 `naturalWidth` and `naturalHeight`. `Image(width, height)` stores dimension
-attributes. The engine decodes PNG, JPEG, GIF, WebP and ICO through the pinned `image`
-crate, retains only intrinsic dimensions and applies JPEG EXIF orientation.
-Animated formats use their first frame; decoded pixels are discarded.
+attributes. The engine reads PNG, JPEG, GIF, WebP and ICO through the pinned `image`
+crate. Loading takes the intrinsic dimensions and JPEG EXIF orientation from the
+image header and does not decode pixels. Native screenshots and PDFs decode the
+pixels when they paint the image; animated formats paint their first frame.
 
 Image sources also accept `data:` URLs through the pinned `data-url` parser,
 including base64 and percent-encoded bodies. The page decodes them without a
-network request. Both the source bytes and decoded pixels are bounded by
-`maxResponseBytes`. Invalid data URLs and non-image bodies dispatch `error`;
-quota failures end extraction. Parser scripts can install listeners before
-inline image events are delivered, and source changes invalidate queued events.
+network request. The source bytes are bounded by `maxResponseBytes`. Invalid
+data URLs and non-image bodies dispatch `error`; quota failures end extraction.
+Parser scripts can install listeners before inline image events are delivered,
+and source changes invalidate queued events.
 
 Density descriptors use the pinned `parse-srcset` parser and the engine's fixed
 `devicePixelRatio` of 1. Density correction also applies to natural dimensions.
@@ -44,8 +45,10 @@ the existing DOM/layout work budgets; unchanged responses do not rescan the tree
 The scheduler allows one image request in flight while page scripts and other
 native requests continue. A source replacement retains the previous successful
 metadata while pending. Late responses for a replaced source or adopted node
-are discarded. Successful decoding dispatches `load`; invalid or corrupt bytes
-and failed HTTP responses dispatch `error`. Reassigning a failed source retries,
+are discarded. A readable image header dispatches `load`; bytes without one,
+such as a file cut off before its first PNG data chunk, and failed HTTP responses
+dispatch `error`. A valid header followed by corrupt pixel data still dispatches
+`load`; paint then draws it as broken. Reassigning a failed source retries,
 including namespaced attribute setters and `Attr.value`.
 
 Removing `src` immediately clears metadata. Assigning an empty `src` also queues
@@ -74,16 +77,27 @@ video, PDF and other document MIME types remain unsupported.
 ## Bounds and unsupported behavior
 
 The existing request count, response-byte, timeout and cancellation limits apply.
-Before allocating the decoded output, the decoder checks its reported output
-size against `maxResponseBytes`. Each physical dimension is limited to 16,384
-pixels. The codec also receives that byte budget as its best-effort allocation
-limit; this is not a strict bound on peak process memory. A quota failure ends
-extraction with a resource-limit error rather than becoming an image error.
+Loading reads only the header, so decoded pixels never count against the page:
+a 2465 by 1000 logo needs 9,860,000 bytes of RGBA, more than `maxResponseBytes`
+allows, but its intrinsic size costs no pixel memory. Each physical dimension is
+limited to 16,384 pixels, and the header parser receives `maxResponseBytes` as
+its allocation limit. A header over either limit ends extraction with a
+resource-limit error rather than becoming an image error.
+
+The native page keeps each loaded image's encoded bytes; the Worker keeps none.
+Native screenshots and PDFs decode each painted image's pixels from those bytes,
+against the same per-image `maxResponseBytes` budget. Before
+allocating the decoded output, the decoder checks its reported output size
+against that budget. The codec also receives the budget as its best-effort
+allocation limit; this is not a strict bound on peak process memory. An image
+over the budget, or one whose pixel data is corrupt, paints as broken: its box
+keeps its size and background but holds no image pixels, and the screenshot or
+PDF still succeeds. Decoded pixels are not cached between paints.
 
 Width descriptors, responsive `sizes`, CORS attributes, lazy loading,
 zero-density candidates and unsupported URL schemes fail explicitly. This subset
-does not implement image painting, `decode()`, loading priorities, a decoded image
-cache, configurable DPR or complete HTMLImageElement conformance. Reassigning an
+does not implement `decode()`, loading priorities, a decoded image cache,
+configurable DPR or complete HTMLImageElement conformance. Reassigning an
 already successful source does not reproduce browser cache revalidation or
 repeated cached load events.
 
@@ -125,8 +139,11 @@ real HTTP → workerd → Wasm. The same fixture passes in
 [independent Chromium](evidence/image-resources-chromium-2026-10-16.json);
 its DPR is 2, so the fallback case verifies each engine's effective selection
 rather than requiring the same selected URL at different DPRs. Separate tests
-cover decoded-output quotas, a page without initial image tags and parser-time
-empty-source errors. Fixtures contain generated images only.
+cover a 2465 by 1000 image whose pixels exceed every allowed response budget, an
+inline image whose pixels exceed a 256-byte budget, a page without initial image
+tags and parser-time empty-source errors. A screenshot test paints an image
+within the budget and paints the same image as broken under a smaller budget.
+Fixtures contain generated images only.
 
 The shared `image-data.txt` fixture covers parser-time events, detached images,
 base64, percent encoding, fragments, invalid bodies, source replacement and
