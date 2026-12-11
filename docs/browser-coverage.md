@@ -2642,7 +2642,8 @@ their session across navigations; each Worker extraction starts a fresh session.
 The session is capped at 128 cookies and 64 KiB of cookie metadata. A write
 past either cap drops expired cookies, then evicts the least recently sent or
 stored cookies (RFC 6265 section 5.3); the cookie being written always stays.
-Cookie lines over 4,096 bytes are ignored without evicting anything.
+Cookie lines over 4,096 bytes, and a cookie whose own metadata passes 64 KiB,
+are ignored without evicting anything.
 
 A shared synthetic fixture checks 14 contracts across 64 fresh documents:
 896 assertions in native Rust and 896 in real HTTP/workerd/Wasm. The same

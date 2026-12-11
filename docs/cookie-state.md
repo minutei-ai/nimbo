@@ -35,7 +35,9 @@ would pass either limit is still stored: the jar first drops expired cookies,
 then evicts the cookies it sent or stored least recently, as
 [RFC 6265 section 5.3](https://www.rfc-editor.org/rfc/rfc6265#section-5.3)
 describes. A long crawl that receives a new cookie name on every response keeps
-working and keeps its newest cookies. Imported state over these limits is
+working and keeps its newest cookies. A single cookie that alone passes 64 KiB
+(for example a cookie without `Path` set from a very long URL) is ignored, so it
+cannot push out every other cookie. Imported state over these limits is
 trimmed the same way and keeps its last entries. The state does not record when
 each cookie was last sent, so a restored jar ranks cookies by creation order
 until its next request. Serialized state is independently capped at 256 KiB;

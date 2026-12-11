@@ -76,19 +76,23 @@ fn next_access(store: &[Stored]) -> u64 {
         .unwrap_or_default()
 }
 
+const BUDGET_BYTES: usize = 65_536;
+
+fn budget_bytes(cookie: &Cookie<'_>) -> usize {
+    cookie
+        .to_string()
+        .len()
+        .saturating_add(cookie.path.len())
+        .saturating_add(cookie.domain.as_cow().map_or(0, |domain| domain.len()))
+}
+
 fn over_budget(store: &[Stored]) -> bool {
     store.len() > 128
         || store
             .iter()
-            .map(|Stored { cookie, .. }| {
-                cookie
-                    .to_string()
-                    .len()
-                    .saturating_add(cookie.path.len())
-                    .saturating_add(cookie.domain.as_cow().map_or(0, |domain| domain.len()))
-            })
+            .map(|Stored { cookie, .. }| budget_bytes(cookie))
             .sum::<usize>()
-            > 65_536
+            > BUDGET_BYTES
 }
 
 /// Evicts the least recently used cookies until the session fits its budget,
@@ -211,6 +215,11 @@ impl Cookies {
             if let Some(index) = index {
                 store.remove(index);
             }
+            return Ok(());
+        }
+        // A cookie that alone exceeds the session budget is ignored, so it never
+        // evicts every other cookie and then itself.
+        if budget_bytes(&cookie) > BUDGET_BYTES {
             return Ok(());
         }
         let stored = Stored {
@@ -386,6 +395,21 @@ mod tests {
         assert_eq!(kept.len(), 128);
         assert!(!kept.contains(&"idle".into()));
         assert!(kept.contains(&"used".into()) && kept.contains(&"item0".into()));
+        Ok(())
+    }
+
+    #[test]
+    fn a_cookie_larger_than_the_whole_budget_is_ignored() -> TestResult {
+        let root = Url::parse("https://example.test/")?;
+        let long = Url::parse(&format!("https://example.test/{}/page", "a".repeat(70_000)))?;
+        let jar = Cookies::default();
+        for index in 0..10 {
+            jar.set(&root, &format!("item{index}=yes; Path=/"), false)?;
+        }
+        jar.set(&long, "big=yes", false)?;
+        let header = jar.header(&root, false);
+        assert_eq!(header.split("; ").count(), 10);
+        assert!(!header.contains("big="));
         Ok(())
     }
 
