@@ -700,10 +700,7 @@ fn serve_page(mut request: Request) -> io::Result<()> {
             String::new()
         }
         "/cookie-set" => {
-            headers.push(header(
-                "Set-Cookie",
-                "sid=alpha; Path=/; HttpOnly; SameSite=Lax",
-            )?);
+            headers.push(header("Set-Cookie", "sid=alpha; Path=/; HttpOnly; SameSite=Lax")?);
             "<main>Set</main>".into()
         }
         "/cookie" => format!("<main>{}</main>", request_cookie(&request)),
