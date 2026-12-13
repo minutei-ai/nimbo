@@ -2,50 +2,106 @@ name: Release
 
 # Publishes the built Worker bundle so deployments pin a reviewed artifact by
 # version and SHA-256 instead of building Rust and Wasm themselves.
+#
+# Every push to main whose Checks pass becomes a patch release. Run the
+# workflow by hand to cut a minor or major release from the current main.
 on:
-  push:
-    tags: ["v*"]
+  workflow_run:
+    workflows: [Checks]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Version part to increase
+        type: choice
+        options: [patch, minor, major]
+        default: patch
 
 permissions:
   contents: write
 
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
   worker:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push')
     runs-on: ubuntu-latest
     env:
       CARGO_HTTP_MULTIPLEXING: "false"
+      GH_TOKEN: ${{ github.token }}
+      TARGET_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+      BUMP: ${{ inputs.bump || 'patch' }}
     steps:
       - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
+        with:
+          ref: ${{ env.TARGET_SHA }}
+      - name: Choose the next version
+        id: version
+        run: |
+          git fetch --quiet --tags origin
+          last=$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n 1)
+          last=${last:-v0.0.0}
+          if [ "$BUMP" = patch ] && [ "$(git rev-list -n 1 "$last" 2>/dev/null)" = "$TARGET_SHA" ]; then
+            echo "$TARGET_SHA is already released as $last"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          IFS=. read -r major minor patch <<< "${last#v}"
+          case "$BUMP" in
+            major) major=$((major + 1)); minor=0; patch=0 ;;
+            minor) minor=$((minor + 1)); patch=0 ;;
+            patch) patch=$((patch + 1)) ;;
+          esac
+          echo "tag=v$major.$minor.$patch" >> "$GITHUB_OUTPUT"
+          echo "Releasing $TARGET_SHA as v$major.$minor.$patch (after $last)"
+      - if: steps.version.outputs.skip != 'true'
+        uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.2
-      - uses: dtolnay/rust-toolchain@1.96.0
+      - if: steps.version.outputs.skip != 'true'
+        uses: dtolnay/rust-toolchain@1.96.0
         with:
           targets: wasm32-unknown-unknown
-      - name: Cache Rust dependencies and installed tools
+      - if: steps.version.outputs.skip != 'true'
+        name: Cache Rust dependencies and installed tools
         uses: Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c
         with:
           shared-key: nimbo-rust
-      - run: sudo apt-get update && sudo apt-get install -y clang llvm lld
-      - run: cargo install wasm-bindgen-cli --version 0.2.129 --locked
-      - run: bun install --frozen-lockfile
-      - run: bun run build:worker
-      - name: Package the Worker bundle
+      - if: steps.version.outputs.skip != 'true'
+        run: sudo apt-get update && sudo apt-get install -y clang llvm lld
+      - if: steps.version.outputs.skip != 'true'
+        run: cargo install wasm-bindgen-cli --version 0.2.129 --locked
+      - if: steps.version.outputs.skip != 'true'
+        run: bun install --frozen-lockfile
+      - if: steps.version.outputs.skip != 'true'
+        run: bun run build:worker
+      - if: steps.version.outputs.skip != 'true'
+        name: Package the Worker bundle
         run: |
           tar -czf nimbo-worker.tar.gz -C dist worker
           sha256sum nimbo-worker.tar.gz > nimbo-worker.tar.gz.sha256
-      - name: Package the native client and Worker assets
+      - if: steps.version.outputs.skip != 'true'
+        name: Package the native client and Worker assets
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
         run: |
           mkdir -p dist/client
           cp packages/client/package.json dist/client/package.json
           cp -R packages/client/src dist/client/src
           cp -R dist/worker dist/client/worker
           cd dist/client
-          bun pm pkg set version="${GITHUB_REF_NAME#v}"
+          bun pm pkg set version="${TAG#v}"
           bun pm pack --filename ../nimbo-client.tgz --ignore-scripts
-      - name: Publish the release
+      - if: steps.version.outputs.skip != 'true'
+        name: Publish the release
         env:
-          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
         run: |
-          gh release create "$GITHUB_REF_NAME" nimbo-worker.tar.gz nimbo-worker.tar.gz.sha256 dist/nimbo-client.tgz \
-            --title "$GITHUB_REF_NAME" --notes "Native client package with Worker assets, plus the standalone Worker bundle."
+          gh release create "$TAG" nimbo-worker.tar.gz nimbo-worker.tar.gz.sha256 dist/nimbo-client.tgz \
+            --target "$TARGET_SHA" --title "$TAG" --generate-notes
